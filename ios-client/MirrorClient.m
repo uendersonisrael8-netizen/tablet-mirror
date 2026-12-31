@@ -1,4 +1,4 @@
-//
+﻿//
 //  MirrorClient.m
 //  TabletMirrorClient
 //
@@ -20,7 +20,7 @@
 #import <sys/time.h>
 #import <unistd.h>
 
-/// Limite de segurança para o tamanho de um frame JPEG recebido (4 MB).
+/// Limite de seguranÃ§a para o tamanho de um frame JPEG recebido (4 MB).
 static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
 
 @implementation MirrorClient {
@@ -28,7 +28,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
     BOOL _connected;
     NSUInteger _sessionID;
 
-    // Coalescência de frames: apenas o frame mais recente fica pendente.
+    // CoalescÃªncia de frames: apenas o frame mais recente fica pendente.
     UIImage *_pendingImage;
     BOOL _renderScheduled;
 }
@@ -55,7 +55,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
     }
 }
 
-#pragma mark - Conexão
+#pragma mark - ConexÃ£o
 
 - (NSString *)connectToHost:(NSString *)host port:(uint16_t)port {
     NSString *trimmed = [host stringByTrimmingCharactersInSet:
@@ -75,7 +75,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
     struct addrinfo *addresses = NULL;
     if (getaddrinfo([trimmed UTF8String], portBuffer, &hints, &addresses) != 0 ||
         addresses == NULL) {
-        return @"IP inválido.";
+        return @"IP invÃ¡lido.";
     }
 
     int fd = -1;
@@ -85,12 +85,16 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
             continue;
         }
 
-        // Baixa latência para vídeo e toques: TCP_NODELAY faz cada
+        // Baixa latÃªncia para vÃ­deo e toques: TCP_NODELAY faz cada
         // DOWN/MOVE/UP sair imediatamente (sem espera do algoritmo de Nagle);
         // SO_NOSIGPIPE evita SIGPIPE se o servidor fechar o socket.
         int one = 1;
         setsockopt(candidate, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         setsockopt(candidate, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+        // Buffers pequenos reduzem atraso acumulado quando a rede oscila.
+        int smallBuf = 32 * 1024;
+        setsockopt(candidate, SOL_SOCKET, SO_RCVBUF, &smallBuf, sizeof(smallBuf));
+        setsockopt(candidate, SOL_SOCKET, SO_SNDBUF, &smallBuf, sizeof(smallBuf));
 
         int originalFlags = fcntl(candidate, F_GETFL, 0);
         fcntl(candidate, F_SETFL, originalFlags | O_NONBLOCK);
@@ -133,7 +137,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
     freeaddrinfo(addresses);
 
     if (fd < 0) {
-        return @"Não foi possível conectar. Verifique o IP e se o modo tablet está ativo no Android.";
+        return @"NÃ£o foi possÃ­vel conectar. Verifique o IP e se o modo tablet estÃ¡ ativo no Android.";
     }
 
     NSUInteger session;
@@ -146,7 +150,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
         session = _sessionID;
     }
 
-    // Thread de leitura dedicada, com prioridade alta para vídeo.
+    // Thread de leitura dedicada, com prioridade alta para vÃ­deo.
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
         [self readLoopWithSession:session];
     });
@@ -174,7 +178,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
     }
 }
 
-#pragma mark - Recepção de vídeo
+#pragma mark - RecepÃ§Ã£o de vÃ­deo
 
 - (BOOL)readExact:(uint8_t *)buffer length:(NSUInteger)length fd:(int)fd {
     NSUInteger total = 0;
@@ -196,7 +200,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
 
 - (void)readLoopWithSession:(NSUInteger)session {
     for (;;) {
-        // Pool por frame: libera UIImage/NSData temporários imediatamente.
+        // Pool por frame: libera UIImage/NSData temporÃ¡rios imediatamente.
         @autoreleasepool {
             int fd = -1;
             @synchronized(self) {
@@ -232,13 +236,30 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
                 return;
             }
 
-            // Sem cópia extra: o NSData passa a ser dono do buffer malloc.
+            // Sem cÃ³pia extra: o NSData passa a ser dono do buffer malloc.
             NSData *frameData = [NSData dataWithBytesNoCopy:frameBuffer
                                                      length:frameSize
                                                freeWhenDone:YES];
-            UIImage *image = [UIImage imageWithData:frameData];
-            if (image != nil) {
-                [self enqueueImage:image forSession:session];
+
+            // Zero-buffer: se ja chegou mais dado no socket, este frame esta atrasado.
+            // Pula a decodificacao (cara no iPad 1) e vai para o proximo frame.
+            BOOL skipDecode = NO;
+            fd_set readSet;
+            FD_ZERO(&readSet);
+            FD_SET(fd, &readSet);
+            struct timeval zeroTimeout;
+            zeroTimeout.tv_sec = 0;
+            zeroTimeout.tv_usec = 0;
+            int pending = select(fd + 1, &readSet, NULL, NULL, &zeroTimeout);
+            if (pending > 0 && FD_ISSET(fd, &readSet)) {
+                skipDecode = YES;
+            }
+
+            if (!skipDecode) {
+                UIImage *image = [UIImage imageWithData:frameData];
+                if (image != nil) {
+                    [self enqueueImage:image forSession:session];
+                }
             }
         }
     }
@@ -250,7 +271,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
         if (_sessionID != session) {
             return;
         }
-        // Substitui qualquer frame ainda não renderizado (descarta os antigos).
+        // Substitui qualquer frame ainda nÃ£o renderizado (descarta os antigos).
         _pendingImage = image;
         if (!_renderScheduled) {
             _renderScheduled = YES;
@@ -298,7 +319,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
     if (shouldNotify) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self.delegate mirrorClient:self
-                didDisconnectWithError:@"Conexão encerrada pelo servidor."];
+                didDisconnectWithError:@"ConexÃ£o encerrada pelo servidor."];
         });
     }
 }
@@ -341,3 +362,5 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
 }
 
 @end
+
+

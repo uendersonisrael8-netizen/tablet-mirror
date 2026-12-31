@@ -1,4 +1,4 @@
-package com.tabletmirror.host
+﻿package com.tabletmirror.host
 
 import android.util.Log
 import java.io.BufferedReader
@@ -15,20 +15,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Servidor TCP do modo tablet (porta 8080, com fallback para 8888).
  *
- * Protocolo com o cliente iPad (mesma conexão TCP):
- *  - Servidor -> iPad: loop de vídeo a até 30 FPS. Cada frame é enviado como
+ * Protocolo com o cliente iPad (mesma conexÃ£o TCP):
+ *  - Servidor -> iPad: loop de vÃ­deo a atÃ© 30 FPS. Cada frame Ã© enviado como
  *    [4 bytes: tamanho big-endian via DataOutputStream.writeInt] + [bytes do JPEG].
- *    Frames repetidos (mesma referência de TabletModeService.latestFrame()) são pulados.
+ *    Frames repetidos (mesma referÃªncia de TabletModeService.latestFrame()) sÃ£o pulados.
  *  - iPad -> Servidor: linhas de texto "DOWN,slot,x,y", "MOVE,slot,x,y", "UP,slot,x,y"
- *    (slot de 0 a 4) em coordenadas 1024x768. Quando o Shizuku está ativo e com
- *    permissão, os toques são injetados diretamente no display virtual via
- *    InputManager (ShizukuInputInjector); caso contrário, caem no
+ *    (slot de 0 a 4) em coordenadas 1024x768. Quando o Shizuku estÃ¡ ativo e com
+ *    permissÃ£o, os toques sÃ£o injetados diretamente no display virtual via
+ *    InputManager (ShizukuInputInjector); caso contrÃ¡rio, caem no
  *    RemoteTouchService (AccessibilityService) como fallback. O formato antigo
  *    sem slot ("DOWN,x,y") continua aceito.
  *
- * O bind e o accept() rodam em uma thread própria (nunca na main thread, para evitar
+ * O bind e o accept() rodam em uma thread prÃ³pria (nunca na main thread, para evitar
  * NetworkOnMainThreadException). O ServerSocket fica aberto durante todo o loop de
- * accept() e só é fechado por stop() ou quando o loop termina por erro.
+ * accept() e sÃ³ Ã© fechado por stop() ou quando o loop termina por erro.
  */
 class MirrorTcpServer(
     private val port: Int = DEFAULT_PORT,
@@ -46,12 +46,12 @@ class MirrorTcpServer(
         private const val FRAME_INTERVAL_NANOS = 1_000_000_000L / TARGET_FPS
         private const val IDLE_POLL_MS = 4L
 
-        /** Porta em que o servidor está escutando (0 quando não está ativo). */
+        /** Porta em que o servidor estÃ¡ escutando (0 quando nÃ£o estÃ¡ ativo). */
         @Volatile
         var activePort: Int = 0
             internal set
 
-        /** Mensagem exata da exceção que impediu o servidor de escutar, ou null se OK. */
+        /** Mensagem exata da exceÃ§Ã£o que impediu o servidor de escutar, ou null se OK. */
         @Volatile
         var lastError: String? = null
             internal set
@@ -60,7 +60,7 @@ class MirrorTcpServer(
         @Volatile
         private var listeningSocket: ServerSocket? = null
 
-        /** Só é true quando o ServerSocket está de fato aberto e vinculado a uma porta. */
+        /** SÃ³ Ã© true quando o ServerSocket estÃ¡ de fato aberto e vinculado a uma porta. */
         val isListening: Boolean
             get() {
                 val socket = listeningSocket ?: return false
@@ -81,7 +81,7 @@ class MirrorTcpServer(
     /**
      * Inicia o servidor em uma thread separada. Tenta escutar em 0.0.0.0 na porta
      * configurada (8080) e, se o ServerSocket falhar, tenta a porta 8888.
-     * O resultado fica disponível em [activePort] / [lastError] / [isListening]
+     * O resultado fica disponÃ­vel em [activePort] / [lastError] / [isListening]
      * e dispara [onStateChanged].
      */
     fun start() {
@@ -176,7 +176,7 @@ class MirrorTcpServer(
                 activePort = 0
                 lastError = lastException?.message ?: lastException?.toString()
                     ?: "Falha desconhecida ao abrir o ServerSocket"
-                Log.e(TAG, "Servidor TCP não iniciou: $lastError")
+                Log.e(TAG, "Servidor TCP nÃ£o iniciou: $lastError")
                 onStateChanged?.invoke()
                 return
             }
@@ -184,7 +184,7 @@ class MirrorTcpServer(
             serverSocket = boundSocket
             activePort = boundPort
             lastError = null
-            // Só publica o estado "ativo" depois que o socket está bound e aberto.
+            // SÃ³ publica o estado "ativo" depois que o socket estÃ¡ bound e aberto.
             listeningSocket = boundSocket
             socketToAccept = boundSocket
         }
@@ -211,8 +211,10 @@ class MirrorTcpServer(
                 }
 
                 try {
-                    clientSocket.tcpNoDelay = true
+                    clientSocket.tcpNoDelay = true // baixa latencia para toques/comandos
                     clientSocket.keepAlive = true
+                    clientSocket.receiveBufferSize = 8 * 1024
+                    clientSocket.sendBufferSize = 64 * 1024 // buffer pequeno = menos atraso acumulado
                 } catch (e: Exception) {
                     Log.w(TAG, "Falha ao configurar socket do cliente", e)
                 }
@@ -276,7 +278,9 @@ class MirrorTcpServer(
             RemoteTouchService.instance?.releaseAllTouches()
         }
 
-        /** Envia frames JPEG novos a até 30 FPS, com prefixo de tamanho de 4 bytes. */
+        /** Envia frames JPEG novos a atÃ© 30 FPS, com prefixo de tamanho de 4 bytes. */
+        /** Envia apenas o frame JPEG mais recente (zero buffer). Se a rede estiver lenta,
+         *  frames antigos são descartados e a qualidade é reduzida de forma adaptativa. */
         private fun videoLoop() {
             try {
                 val out = DataOutputStream(socket.getOutputStream().buffered())
@@ -291,34 +295,41 @@ class MirrorTcpServer(
                         continue
                     }
 
-                    // Respeita o limite de 30 FPS entre envios.
+                    // Respeita o limite de FPS, mas nunca segura um frame velho.
                     val now = System.nanoTime()
-                    if (now < nextFrameNanos) {
-                        val waitMs = (nextFrameNanos - now) / 1_000_000L
-                        if (waitMs > 0) Thread.sleep(waitMs)
-                    }
+                    val waitMs = ((nextFrameNanos - now) / 1_000_000L).coerceAtLeast(0L)
+                    if (waitMs > 0) Thread.sleep(waitMs)
 
-                    // Após a espera, envia sempre o frame mais recente disponível.
+                    // Após a espera, envia SEMPRE o frame mais recente disponível (descarta atrasados).
                     val toSend = TabletModeService.latestFrame() ?: continue
                     if (toSend === lastSent) continue
 
+                    val sendStart = System.nanoTime()
                     out.writeInt(toSend.size)
                     out.write(toSend)
                     out.flush()
+                    val sendMs = (System.nanoTime() - sendStart) / 1_000_000L
+
+                    TabletModeService.reportSendLatencyMs(sendMs)
 
                     lastSent = toSend
-                    nextFrameNanos = System.nanoTime() + FRAME_INTERVAL_NANOS
+                    val pacedNext = System.nanoTime() + FRAME_INTERVAL_NANOS
+                    // Se o envio demorou (rede lenta), não acumula dívida de pacing.
+                    nextFrameNanos = if (sendMs > FRAME_INTERVAL_NANOS / 1_000_000L) {
+                        System.nanoTime()
+                    } else {
+                        pacedNext
+                    }
                 }
             } catch (_: InterruptedException) {
                 // Encerramento normal do loop.
             } catch (e: IOException) {
-                if (!closed.get()) Log.i(TAG, "Cliente desconectou (vídeo): ${e.message}")
+                if (!closed.get()) Log.i(TAG, "Cliente desconectou (video): ${e.message}")
             } finally {
                 close()
             }
         }
-
-        /** Lê comandos de toque enviados pelo iPad e injeta via Shizuku ou AccessibilityService. */
+        /** LÃª comandos de toque enviados pelo iPad e injeta via Shizuku ou AccessibilityService. */
         private fun commandLoop() {
             try {
                 val reader = BufferedReader(
@@ -343,7 +354,7 @@ class MirrorTcpServer(
                     } else {
                         Log.w(
                             TAG,
-                            "Toque ignorado (Shizuku indisponível e RemoteTouchService inativo): $command"
+                            "Toque ignorado (Shizuku indisponÃ­vel e RemoteTouchService inativo): $command"
                         )
                     }
                 }

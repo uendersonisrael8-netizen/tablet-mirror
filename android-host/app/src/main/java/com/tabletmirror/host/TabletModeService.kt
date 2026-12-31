@@ -1,4 +1,4 @@
-package com.tabletmirror.host
+﻿package com.tabletmirror.host
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -39,8 +39,8 @@ import java.util.concurrent.atomic.AtomicReference
  * ForegroundService do modo tablet.
  *
  * Responsabilidades:
- *  - Criar e gerenciar o VirtualDisplay 1024x768 @ 160 dpi (proporção 4:3);
- *  - Capturar frames em tempo real com ImageReader e converter cada frame em JPEG (65%);
+ *  - Criar e gerenciar o VirtualDisplay 1024x768 @ 160 dpi (proporÃ§Ã£o 4:3);
+ *  - Capturar frames em tempo real com ImageReader e converter cada frame em JPEG (qualidade adaptativa, padrao 55%);
  *  - Manter CPU e VirtualDisplay ativos com PARTIAL_WAKE_LOCK mesmo com a tela apagada;
  *  - Liberar todos os recursos ao parar, restaurando o comportamento normal do celular.
  */
@@ -62,45 +62,66 @@ class TabletModeService : Service() {
         const val VIRTUAL_DISPLAY_WIDTH = 1024
         const val VIRTUAL_DISPLAY_HEIGHT = 768
         const val VIRTUAL_DISPLAY_DPI = 160
-        const val JPEG_QUALITY = 65
+                // Qualidade JPEG adaptativa (50-60% padrao para redes lentas; ajustada em runtime).
+        const val JPEG_QUALITY_DEFAULT = 55
+        const val JPEG_QUALITY_MIN = 35
+        const val JPEG_QUALITY_MAX = 70
+
+        @Volatile
+        var jpegQuality: Int = JPEG_QUALITY_DEFAULT
+
+        /** Ajusta qualidade JPEG de forma adaptativa (chamado pelo servidor TCP conforme latencia de envio). */
+        fun reportSendLatencyMs(latencyMs: Long) {
+            val current = jpegQuality
+            val next = when {
+                latencyMs > 180L -> (current - 10).coerceAtLeast(JPEG_QUALITY_MIN)
+                latencyMs > 100L -> (current - 5).coerceAtLeast(JPEG_QUALITY_MIN)
+                latencyMs < 35L -> (current + 5).coerceAtMost(JPEG_QUALITY_MAX)
+                else -> current
+            }
+            if (next != current) {
+                jpegQuality = next
+                Log.i(TAG, "Qualidade JPEG adaptativa:  ->  (send ms)")
+            }
+        }
 
         private const val NOTIFICATION_CHANNEL_ID = "tablet_mode_service"
         private const val NOTIFICATION_ID = 1001
         private const val WAKE_LOCK_TAG = "TabletMirror:TabletModeWakeLock"
 
-        /** Indica se o VirtualDisplay está ativo. */
+        /** Indica se o VirtualDisplay estÃ¡ ativo. */
         @Volatile
         var isRunning: Boolean = false
             internal set
 
-        /** ID do display lógico do VirtualDisplay ativo (0 quando inativo). */
+        /** ID do display lÃ³gico do VirtualDisplay ativo (0 quando inativo). */
         @Volatile
         var virtualDisplayId: Int = 0
             internal set
 
         /**
-         * True quando o VirtualDisplay está espelhando a tela principal (fallback
-         * usado quando o sistema não deixa lançar o Roblox no display virtual).
-         * Nesse modo o frame é recortado/redimensionado para preencher 1024x768
-         * e os toques são mapeados para o display padrão.
+         * True quando o VirtualDisplay estÃ¡ espelhando a tela principal (fallback
+         * usado quando o sistema nÃ£o deixa lanÃ§ar o Roblox no display virtual).
+         * Nesse modo o frame Ã© recortado/redimensionado para preencher 1024x768
+         * e os toques sÃ£o mapeados para o display padrÃ£o.
          */
         @Volatile
         var isMirroringMainDisplay: Boolean = false
             internal set
 
         /**
-         * Callback opcional chamado a cada frame capturado, já convertido em JPEG.
-         * Será usado pela transmissão de rede nas próximas etapas.
+         * Callback opcional chamado a cada frame capturado, jÃ¡ convertido em JPEG.
+         * SerÃ¡ usado pela transmissÃ£o de rede nas prÃ³ximas etapas.
          */
         @Volatile
         var frameListener: ((ByteArray) -> Unit)? = null
 
         private val latestJpeg = AtomicReference<ByteArray?>(null)
 
-        /** Último frame capturado em JPEG, ou null se nenhum frame foi capturado ainda. */
+        /** Ãšltimo frame capturado em JPEG, ou null se nenhum frame foi capturado ainda. */
         fun latestFrame(): ByteArray? = latestJpeg.get()
 
-        /** Monta o Intent de início com o resultado do consentimento do MediaProjection. */
+        /** Monta o Intent de inÃ­cio com o resultado do consentimento do MediaProjection. */
         fun startIntent(context: Context, resultCode: Int, resultData: Intent): Intent =
             Intent(context, TabletModeService::class.java).apply {
                 action = ACTION_START
@@ -108,7 +129,7 @@ class TabletModeService : Service() {
                 putExtra(EXTRA_RESULT_DATA, resultData)
             }
 
-        /** Monta o Intent de parada do serviço. */
+        /** Monta o Intent de parada do serviÃ§o. */
         fun stopIntent(context: Context): Intent =
             Intent(context, TabletModeService::class.java).apply {
                 action = ACTION_STOP
@@ -117,11 +138,11 @@ class TabletModeService : Service() {
         @Volatile
         private var serviceInstance: TabletModeService? = null
 
-        /** Pede ao serviço que recrie o VirtualDisplay espelhando a tela principal. */
+        /** Pede ao serviÃ§o que recrie o VirtualDisplay espelhando a tela principal. */
         fun requestMirrorFallback(context: Context) {
             val service = serviceInstance
             if (service == null) {
-                Log.w(TAG, "Fallback de espelhamento ignorado: serviço não está ativo")
+                Log.w(TAG, "Fallback de espelhamento ignorado: serviÃ§o nÃ£o estÃ¡ ativo")
                 return
             }
             Handler(Looper.getMainLooper()).post {
@@ -132,9 +153,9 @@ class TabletModeService : Service() {
         }
 
         /**
-         * Garante que o VirtualDisplay está em modo OWN_CONTENT_ONLY (conteúdo
-         * próprio, necessário para lançar o Roblox via Shizuku) e entrega o
-         * displayId atual em [onReady] (0 se o serviço não estiver ativo ou a
+         * Garante que o VirtualDisplay estÃ¡ em modo OWN_CONTENT_ONLY (conteÃºdo
+         * prÃ³prio, necessÃ¡rio para lanÃ§ar o Roblox via Shizuku) e entrega o
+         * displayId atual em [onReady] (0 se o serviÃ§o nÃ£o estiver ativo ou a
          * troca tiver falhado).
          */
         fun requestOwnDisplay(onReady: (Int) -> Unit) {
@@ -168,7 +189,7 @@ class TabletModeService : Service() {
     /**
      * Aplica o override de display (wm size 1200x1600 + wm density 320) via Shizuku
      * assim que o Shizuku ficar pronto enquanto o Modo Tablet estiver ativo (ex.: o
-     * usuário concede a permissão depois de iniciar o modo).
+     * usuÃ¡rio concede a permissÃ£o depois de iniciar o modo).
      */
     private val shizukuStateListener: () -> Unit = {
         if (isRunning && ShizukuBridge.isReady) {
@@ -190,14 +211,14 @@ class TabletModeService : Service() {
         try {
             rawBitmap = imageToBitmap(image)
             // No modo de espelhamento da tela principal, recorta as bordas pretas
-            // e redimensiona o conteúdo para preencher 1024x768 por completo.
+            // e redimensiona o conteÃºdo para preencher 1024x768 por completo.
             outputBitmap = if (isMirroringMainDisplay) {
                 fitMirrorFrameToTablet(rawBitmap)
             } else {
                 rawBitmap
             }
             val out = ByteArrayOutputStream(64 * 1024)
-            if (outputBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) {
+            if (outputBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)) {
                 val jpeg = out.toByteArray()
                 latestJpeg.set(jpeg)
                 frameListener?.invoke(jpeg)
@@ -243,13 +264,13 @@ class TabletModeService : Service() {
                     IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
 
                 if (resultCode != Activity.RESULT_OK || resultData == null) {
-                    Log.w(TAG, "Início solicitado sem consentimento válido do MediaProjection")
+                    Log.w(TAG, "InÃ­cio solicitado sem consentimento vÃ¡lido do MediaProjection")
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
-                // Android 14+: só entra em foreground com tipo mediaProjection depois de
-                // receber resultCode/data válidos, e ANTES de getMediaProjection().
+                // Android 14+: sÃ³ entra em foreground com tipo mediaProjection depois de
+                // receber resultCode/data vÃ¡lidos, e ANTES de getMediaProjection().
                 startForegroundWithNotification()
 
                 if (!isRunning) {
@@ -296,16 +317,16 @@ class TabletModeService : Service() {
             // Android 14+: o callback precisa ser registrado antes de createVirtualDisplay().
             projection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
 
-            // Força a proporção 4:3 de tablet no display padrão via Shizuku (wm size
-            // 1200x1600 + wm density 320) para que o que o MediaProjection espelha não
-            // tenha a proporção estreita da tela física. Aplicado ANTES de criar o
-            // VirtualDisplay e iniciar a captura, para a transmissão não cair ao ativar.
-            // Se o Shizuku ainda não estiver pronto, o listener shizukuStateListener
-            // aplica quando a permissão vier.
+            // ForÃ§a a proporÃ§Ã£o 4:3 de tablet no display padrÃ£o via Shizuku (wm size
+            // 1200x1600 + wm density 320) para que o que o MediaProjection espelha nÃ£o
+            // tenha a proporÃ§Ã£o estreita da tela fÃ­sica. Aplicado ANTES de criar o
+            // VirtualDisplay e iniciar a captura, para a transmissÃ£o nÃ£o cair ao ativar.
+            // Se o Shizuku ainda nÃ£o estiver pronto, o listener shizukuStateListener
+            // aplica quando a permissÃ£o vier.
             if (ShizukuBridge.isReady) {
                 ShizukuBridge.applyTabletDisplayOverride()
             } else {
-                Log.i(TAG, "Override de display adiado: Shizuku não está pronto (${ShizukuBridge.state})")
+                Log.i(TAG, "Override de display adiado: Shizuku nÃ£o estÃ¡ pronto (${ShizukuBridge.state})")
             }
 
             val thread = HandlerThread("TabletModeCapture").apply { start() }
@@ -320,9 +341,9 @@ class TabletModeService : Service() {
             imageReader = reader
             reader.setOnImageAvailableListener(imageListener, handler)
 
-            // OWN_CONTENT_ONLY + PUBLIC: o VirtualDisplay tem conteúdo próprio
-            // (Roblox lançado nele via ActivityOptions.setLaunchDisplayId) em vez de
-            // espelhar a tela estreita do celular. PUBLIC é necessário para que o
+            // OWN_CONTENT_ONLY + PUBLIC: o VirtualDisplay tem conteÃºdo prÃ³prio
+            // (Roblox lanÃ§ado nele via ActivityOptions.setLaunchDisplayId) em vez de
+            // espelhar a tela estreita do celular. PUBLIC Ã© necessÃ¡rio para que o
             // AccessibilityService injete gestos neste display.
             val displayFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
@@ -343,8 +364,8 @@ class TabletModeService : Service() {
             virtualDisplayId = display.display?.displayId ?: 0
             isMirroringMainDisplay = false
 
-            // O servidor TCP (vídeo JPEG + comandos de toque) sobe junto com o VirtualDisplay.
-            // O bind roda em thread própria dentro de MirrorTcpServer.start(), nunca na main thread.
+            // O servidor TCP (vÃ­deo JPEG + comandos de toque) sobe junto com o VirtualDisplay.
+            // O bind roda em thread prÃ³pria dentro de MirrorTcpServer.start(), nunca na main thread.
             tcpServer = MirrorTcpServer(onStateChanged = { broadcastState() }).also { it.start() }
 
             isRunning = true
@@ -367,14 +388,14 @@ class TabletModeService : Service() {
      * Recria o VirtualDisplay com AUTO_MIRROR para o fallback em que o Roblox
      * acaba abrindo na tela principal (ex.: Android stock bloqueando o launch em
      * display virtual). O frame passa a ser recortado/redimensionado no
-     * imageListener e os toques são mapeados para o display padrão.
+     * imageListener e os toques sÃ£o mapeados para o display padrÃ£o.
      */
     private fun switchToMirrorDisplay() {
         val projection = mediaProjection ?: return
         val reader = imageReader ?: return
         val handler = captureHandler ?: return
         try {
-            // Solta os dedos no display antigo antes de destruí-lo.
+            // Solta os dedos no display antigo antes de destruÃ­-lo.
             ShizukuInputInjector.releaseAllBlocking()
             RemoteTouchService.instance?.releaseAllTouches()
             virtualDisplay?.release()
@@ -402,7 +423,7 @@ class TabletModeService : Service() {
             Log.i(
                 TAG,
                 "VirtualDisplay alternado para espelhamento da tela principal " +
-                    "(displayId=$virtualDisplayId); frames serão ajustados para 1024x768."
+                    "(displayId=$virtualDisplayId); frames serÃ£o ajustados para 1024x768."
             )
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao alternar para espelhamento da tela principal", e)
@@ -410,8 +431,8 @@ class TabletModeService : Service() {
     }
 
     /**
-     * Recria o VirtualDisplay com PUBLIC | OWN_CONTENT_ONLY, necessário para
-     * lançar o Roblox diretamente nele via Shizuku (ActivityOptions
+     * Recria o VirtualDisplay com PUBLIC | OWN_CONTENT_ONLY, necessÃ¡rio para
+     * lanÃ§ar o Roblox diretamente nele via Shizuku (ActivityOptions
      * setLaunchDisplayId). Sai do fallback de espelhamento quando ativo.
      */
     private fun switchToOwnDisplay() {
@@ -458,8 +479,8 @@ class TabletModeService : Service() {
     }
 
     /**
-     * No modo de espelhamento da tela principal, o conteúdo é centralizado com
-     * letterbox dentro do frame 1024x768. Calcula o retângulo real da tela do
+     * No modo de espelhamento da tela principal, o conteÃºdo Ã© centralizado com
+     * letterbox dentro do frame 1024x768. Calcula o retÃ¢ngulo real da tela do
      * celular e o estica para preencher todo o frame, eliminando as bordas pretas.
      */
     private fun fitMirrorFrameToTablet(source: Bitmap): Bitmap {
@@ -481,7 +502,7 @@ class TabletModeService : Service() {
         val left = (srcW - contentW) / 2f
         val top = (srcH - contentH) / 2f
 
-        // Se o conteúdo já ocupa o frame inteiro, não há bordas para remover.
+        // Se o conteÃºdo jÃ¡ ocupa o frame inteiro, nÃ£o hÃ¡ bordas para remover.
         if (contentW >= srcW - 1f && contentH >= srcH - 1f) return source
 
         val result = Bitmap.createBitmap(
@@ -517,13 +538,13 @@ class TabletModeService : Service() {
         isRunning = false
         isMirroringMainDisplay = false
 
-        // Restauração obrigatória: volta o celular ao tamanho/densidade normais
+        // RestauraÃ§Ã£o obrigatÃ³ria: volta o celular ao tamanho/densidade normais
         // (wm size reset + wm density reset) via Shizuku, antes de qualquer outro
-        // passo, para garantir que o display padrão não fique forçado.
+        // passo, para garantir que o display padrÃ£o nÃ£o fique forÃ§ado.
         if (ShizukuBridge.isReady) {
             ShizukuBridge.resetDisplayOverride()
         } else {
-            Log.w(TAG, "Reset de display não executado: Shizuku não está pronto (${ShizukuBridge.state})")
+            Log.w(TAG, "Reset de display nÃ£o executado: Shizuku nÃ£o estÃ¡ pronto (${ShizukuBridge.state})")
         }
 
         tcpServer?.stop()
@@ -557,6 +578,7 @@ class TabletModeService : Service() {
         wakeLock = null
 
         latestJpeg.set(null)
+        jpegQuality = JPEG_QUALITY_DEFAULT
 
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
 
@@ -645,3 +667,6 @@ class TabletModeService : Service() {
         sendBroadcast(intent)
     }
 }
+
+
+
