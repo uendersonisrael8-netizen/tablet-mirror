@@ -15,6 +15,10 @@
 
     <string name="address_format">IP Wi-Fi: %1$s\nPorta: %2$d</string>
     <string name="address_unavailable">Wi-Fi indisponível — conecte o celular a uma rede local</string>
+    <string name="server_status_active">Servidor ativo na porta %1$d</string>
+    <string name="server_status_failed">Servidor falhou: %1$s</string>
+    <string name="server_status_starting">Iniciando servidor TCP…</string>
+    <string name="server_status_stopped">Servidor parado</string>
     <string name="accessibility_button_enable">Ativar serviço de Acessibilidade</string>
     <string name="accessibility_button_enabled">Acessibilidade ativa ✓</string>
     <string name="accessibility_settings_unavailable">Não foi possível abrir as configurações de Acessibilidade</string>

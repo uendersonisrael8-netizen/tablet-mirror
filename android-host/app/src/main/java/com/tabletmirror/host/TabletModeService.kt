@@ -236,7 +236,8 @@ class TabletModeService : Service() {
             virtualDisplayId = display?.display?.displayId ?: 0
 
             // O servidor TCP (vídeo JPEG + comandos de toque) sobe junto com o VirtualDisplay.
-            tcpServer = MirrorTcpServer().also { it.start() }
+            // O bind roda em thread própria dentro de MirrorTcpServer.start(), nunca na main thread.
+            tcpServer = MirrorTcpServer(onStateChanged = { broadcastState() }).also { it.start() }
 
             isRunning = true
             broadcastState()

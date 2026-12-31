@@ -28,6 +28,7 @@ class MainActivity : Activity() {
 
     private lateinit var addressText: TextView
     private lateinit var statusText: TextView
+    private lateinit var serverStatusText: TextView
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
     private lateinit var accessibilityButton: Button
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
 
         addressText = findViewById(R.id.addressText)
         statusText = findViewById(R.id.statusText)
+        serverStatusText = findViewById(R.id.serverStatusText)
         startButton = findViewById(R.id.startButton)
         stopButton = findViewById(R.id.stopButton)
         accessibilityButton = findViewById(R.id.accessibilityButton)
@@ -171,11 +173,24 @@ class MainActivity : Activity() {
             else -> getString(R.string.status_stopped)
         }
 
+        val activePort = MirrorTcpServer.activePort
+        val serverError = MirrorTcpServer.lastError
         val ip = findLocalWifiIp()
         addressText.text = if (ip != null) {
-            getString(R.string.address_format, ip, MirrorTcpServer.DEFAULT_PORT)
+            getString(
+                R.string.address_format,
+                ip,
+                if (activePort != 0) activePort else MirrorTcpServer.DEFAULT_PORT
+            )
         } else {
             getString(R.string.address_unavailable)
+        }
+
+        serverStatusText.text = when {
+            serverError != null -> getString(R.string.server_status_failed, serverError)
+            activePort != 0 -> getString(R.string.server_status_active, activePort)
+            running -> getString(R.string.server_status_starting)
+            else -> getString(R.string.server_status_stopped)
         }
 
         accessibilityButton.text = getString(
