@@ -22,10 +22,12 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <!-- configChanges evita que a Activity seja recriada (e a transmissão cair)
-             quando o override de wm size / wm density muda a configuração da tela. -->
+             quando o Shizuku altera wm size / wm density da tela. O keyboardHidden
+             é obrigatório para impedir recriação da Activity quando o teclado
+             virtual aparece/sumir. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>

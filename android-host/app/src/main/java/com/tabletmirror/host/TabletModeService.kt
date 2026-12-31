@@ -32,6 +32,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.view.Display
+import android.view.Surface
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
@@ -408,40 +409,79 @@ class TabletModeService : Service() {
 
             // Inicializa MediaCodec H.264 Baseline @ Level 3.1 para 45 FPS hardware encoding.
             // Perfil Baseline @ Level 3.1 garante compatibilidade com iOS 7 / iPad 1.
+            // Tenta primeiro 45 FPS @ 800x600; se falhar, cai para 30 FPS @ resolução real da tela.
+            var encoderStarted = false
+            var currentWidth = width
+            var currentHeight = height
+            var currentFps = TARGET_FPS
+            var inputSurface: Surface? = null
+
             try {
-                mediaCodec = MediaCodec.createEncoderByType(MIME_TYPE_VIDEO)
-                val format = MediaFormat.createVideoFormat(MIME_TYPE_VIDEO, width, height)
-                format.setInteger(MediaFormat.KEY_BIT_RATE, videoBitrateBps)
-                format.setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
-                format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                format.setInteger(MediaFormat.KEY_PROFILE, MEDIACODEC_PROFILE)
-                format.setInteger(MediaFormat.KEY_LEVEL, MEDIACODEC_LEVEL)
-                // Parâmetros para baixa latência.
-                format.setInteger("max-bframes", 0)
-                format.setInteger("enable-vui", 1)
+                // Primeira tentativa: 45 FPS @ 800x600
+                val result = initMediaCodec(currentWidth, currentHeight, currentFps, videoBitrateBps)
+                mediaCodec = result.first
+                inputSurface = result.second
+                encoderStarted = true
+                Log.i(TAG, "MediaCodec H.264 encoder iniciado: ${currentWidth}x${currentHeight} @ ${currentFps} FPS, ${videoBitrateBps / 1_000_000} Mbps, Baseline L3.1")
+            } catch (e: Exception) {
+                Log.w(TAG, "Falha ao iniciar MediaCodec @ ${currentWidth}x${currentHeight} ${currentFps} FPS: ${e.message}")
+                // Segunda tentativa: 30 FPS @ 800x600
+                try {
+                    currentFps = 30
+                    val result = initMediaCodec(currentWidth, currentHeight, currentFps, videoBitrateBps)
+                    mediaCodec = result.first
+                    inputSurface = result.second
+                    encoderStarted = true
+                    Log.i(TAG, "MediaCodec H.264 encoder iniciado (fallback FPS): ${currentWidth}x${currentHeight} @ ${currentFps} FPS, ${videoBitrateBps / 1_000_000} Mbps, Baseline L3.1")
+                } catch (e2: Exception) {
+                    Log.w(TAG, "Falha ao iniciar MediaCodec @ ${currentWidth}x${currentHeight} 30 FPS: ${e2.message}")
+                    // Terceira tentativa: resolução real da tela @ 30 FPS
+                    try {
+                        val display = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                        val realDisplay = display.getDisplay(Display.DEFAULT_DISPLAY)
+                        if (realDisplay != null) {
+                            val realSize = Point()
+                            realDisplay.getRealSize(realSize)
+                            currentWidth = realSize.x
+                            currentHeight = realSize.y
+                            currentFps = 30
+                            val result = initMediaCodec(currentWidth, currentHeight, currentFps, videoBitrateBps)
+                            mediaCodec = result.first
+                            inputSurface = result.second
+                            encoderStarted = true
+                            Log.i(TAG, "MediaCodec H.264 encoder iniciado (fallback resolução): ${currentWidth}x${currentHeight} @ ${currentFps} FPS, ${videoBitrateBps / 1_000_000} Mbps, Baseline L3.1")
+                        } else {
+                            throw Exception("Não foi possível obter display real")
+                        }
+                    } catch (e3: Exception) {
+                        Log.e(TAG, "Falha ao iniciar MediaCodec em qualquer resolução/FPS: ${e3.message}")
+                        // Mostra erro na tela via Handler + Toast
+                        Handler(Looper.getMainLooper()).post {
+                            Toast.makeText(
+                                this@TabletModeService,
+                                "Erro ao iniciar codificador de vídeo: ${e3.message}\nVerifique se o dispositivo suporta H.264 ${width}x${height} ${TARGET_FPS} FPS.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        mediaCodec?.let { it.release(); mediaCodec = null }
+                    }
+                }
+            }
 
-                mediaCodec!!.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                val inputSurface = mediaCodec!!.createInputSurface()
-                mediaCodec!!.start()
-
-                // Thread dedicada para drenar o encoder e enviar pacotes H.264.
+            // Se o encoder foi iniciado com sucesso, configura a thread de drenagem e substitui o VirtualDisplay
+            if (encoderStarted && mediaCodec != null && inputSurface != null) {
                 val codecThread = HandlerThread("TabletModeMediaCodec").apply { start() }
                 mediaCodecThread = codecThread
                 mediaCodecHandler = Handler(codecThread.looper)
                 codecOutputBufferInfo = MediaCodec.BufferInfo()
-
-                // Thread dedicada para drenar o encoder e enviar pacotes H.264.
                 mediaCodecHandler!!.post { drainEncoderLoop() }
 
                 // Substitui o reader.surface pelo inputSurface do MediaCodec.
-                // O VirtualDisplay deve renderizar no inputSurface do encoder.
                 virtualDisplay?.release()
                 val display2 = projection.createVirtualDisplay(
                     VIRTUAL_DISPLAY_NAME,
-                    width,
-                    height,
+                    currentWidth,
+                    currentHeight,
                     VIRTUAL_DISPLAY_DPI,
                     displayFlags,
                     inputSurface,
@@ -453,11 +493,9 @@ class TabletModeService : Service() {
                 }
                 virtualDisplay = display2
                 virtualDisplayId = display2.display?.displayId ?: 0
-
-                Log.i(TAG, "MediaCodec H.264 encoder iniciado: ${width}x${height} @ ${TARGET_FPS} FPS, ${videoBitrateBps / 1_000_000} Mbps, Baseline L3.1")
-            } catch (e: Exception) {
-                Log.e(TAG, "Falha ao inicializar MediaCodec, caindo para JPEG fallback", e)
-                mediaCodec?.let { it.release(); mediaCodec = null }
+            } else {
+                // Sem encoder: não há vídeo. Não continua.
+                throw IllegalStateException("MediaCodec não pôde ser inicializado em nenhuma configuração")
             }
 
             // O servidor TCP (vídeo H.264/JPEG + comandos de toque) sobe junto com o VirtualDisplay.
@@ -673,6 +711,32 @@ class TabletModeService : Service() {
                 }
             }
         }
+    }
+
+    /**
+     * Inicializa o MediaCodec com os parâmetros fornecidos.
+     * Retorna o codec e a superfície de entrada.
+     * Lança exceção se não conseguir criar ou configurar o encoder.
+     */
+    private fun initMediaCodec(width: Int, height: Int, fps: Int, bitrateBps: Int): Pair<MediaCodec, Surface> {
+        val codec = MediaCodec.createEncoderByType(MIME_TYPE_VIDEO)
+        val format = MediaFormat.createVideoFormat(MIME_TYPE_VIDEO, width, height)
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        format.setInteger(MediaFormat.KEY_PROFILE, MEDIACODEC_PROFILE)
+        format.setInteger(MediaFormat.KEY_LEVEL, MEDIACODEC_LEVEL)
+        // Parâmetros para baixa latência.
+        format.setInteger("max-bframes", 0)
+        format.setInteger("enable-vui", 1)
+
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val inputSurface = codec.createInputSurface()
+        codec.start()
+
+        return Pair(codec, inputSurface)
     }
 
     private fun imageToBitmap(image: Image): Bitmap {
