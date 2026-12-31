@@ -3,11 +3,13 @@ package com.tabletmirror.host
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityOptions
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.projection.MediaProjectionManager
@@ -20,7 +22,6 @@ import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
-import android.app.AlertDialog
 import androidx.core.content.ContextCompat
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -34,6 +35,10 @@ class MainActivity : Activity() {
         private const val ROBLOX_PACKAGE = "com.roblox.client"
         private const val ROBLOX_DISPLAY_CHECK_ATTEMPTS = 5
         private const val ROBLOX_DISPLAY_CHECK_INTERVAL_MS = 1000L
+        private const val PREF_ERROR_TITLE = "error_title"
+        private const val PREF_ERROR_MESSAGE = "error_message"
+        private const val PREF_ERROR_TIMESTAMP = "error_timestamp"
+        private const val PREFS_NAME = "tablet_mirror_diagnostic"
     }
 
     private lateinit var addressText: TextView
@@ -73,6 +78,18 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Instala handler global de exceções para capturar crashes não tratados
+        // e mostrar diagnóstico ao usuário na próxima abertura do app.
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+            saveCrashToPreferences(throwable)
+            Log.e(TAG, "Exceção não tratada: ${throwable.message}", throwable)
+            // Mostra o erro imediatamente se a activity estiver ativa
+            runOnUiThread {
+                showErrorDialog(throwable)
+            }
+        }
+
         setContentView(R.layout.activity_main)
 
         addressText = findViewById(R.id.addressText)
@@ -93,6 +110,9 @@ class MainActivity : Activity() {
         launchRobloxButton.setOnClickListener { openRobloxOnTabletDisplay() }
 
         updateUi()
+
+        // Exibe qualquer erro salvo previamente (diagnóstico de crash anterior)
+        showSavedErrorDialog()
 
         // Início automático: ao abrir o app, já solicita o consentimento do MediaProjection.
         if (savedInstanceState == null && !TabletModeService.isRunning) {
@@ -223,6 +243,7 @@ class MainActivity : Activity() {
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Erro ao iniciar serviço de captura: ${e.message}", e)
+            saveCrashToPreferences(e)
             showErrorDialog("Erro ao iniciar serviço de captura", e.message ?: e.toString())
             permissionDenied = true
         }
@@ -574,6 +595,60 @@ class MainActivity : Activity() {
         } catch (e: Throwable) {
             Log.e(TAG, "Erro ao exibir dialog de erro: ${e.message}", e)
             Toast.makeText(this, "$title: $message", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Exibe um dialog de erro baseado em uma exceção Throwable. */
+    private fun showErrorDialog(throwable: Throwable) {
+        val stackTrace = Log.getStackTraceString(throwable)
+        showErrorDialog(
+            "Erro no aplicativo",
+            "${throwable.message}\n\n${stackTrace.take(2000)}"
+        )
+    }
+
+    /** Salva um erro de crash nas SharedPreferences para exibição posterior. */
+    private fun saveCrashToPreferences(throwable: Throwable) {
+        try {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(PREF_ERROR_TITLE, throwable.javaClass.simpleName)
+                .putString(PREF_ERROR_MESSAGE, throwable.message ?: throwable.toString())
+                .putString(PREF_ERROR_TIMESTAMP, Log.getStackTraceString(throwable))
+                .apply()
+        } catch (e: Exception) {
+            Log.e(TAG, "Erro ao salvar crash nas preferências: ${e.message}", e)
+        }
+    }
+
+    /** Mostra o diálogo de erro salvo anteriormente (se houver) e limpa as preferências. */
+    private fun showSavedErrorDialog() {
+        try {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val errorTitle = prefs.getString(PREF_ERROR_TITLE, null)
+            val errorMessage = prefs.getString(PREF_ERROR_MESSAGE, null)
+            val errorStack = prefs.getString(PREF_ERROR_TIMESTAMP, null)
+
+            if (errorTitle != null && errorMessage != null) {
+                // Limpa as preferências para não mostrar novamente
+                prefs.edit()
+                    .remove(PREF_ERROR_TITLE)
+                    .remove(PREF_ERROR_MESSAGE)
+                    .remove(PREF_ERROR_TIMESTAMP)
+                    .apply()
+
+                val fullMessage = if (errorStack != null) {
+                    "$errorMessage\n\nStack trace:\n${errorStack.take(3000)}"
+                } else {
+                    errorMessage
+                }
+
+                runOnUiThread {
+                    showErrorDialog("Erro no aplicativo ($errorTitle)", fullMessage)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Erro ao mostrar erro salvo: ${e.message}", e)
         }
     }
 

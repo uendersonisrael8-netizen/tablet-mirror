@@ -86,6 +86,12 @@ class TabletModeService : Service() {
         const val MEDIACODEC_PROFILE = MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
         const val MEDIACODEC_LEVEL = MediaCodecInfo.CodecProfileLevel.AVCLevel31
 
+        // Chaves para salvar erros de crash nas SharedPreferences (diagnóstico visual)
+        const val PREFS_ERROR = "tablet_mode_error"
+        const val PREF_ERROR_TITLE = "error_title"
+        const val PREF_ERROR_MESSAGE = "error_message"
+        const val PREF_ERROR_STACK = "error_stack"
+
         // Qualidade JPEG adaptativa (fallback para JPEG via Bitmap.compress).
         const val JPEG_QUALITY_DEFAULT = 55
         const val JPEG_QUALITY_MIN = 35
@@ -287,45 +293,75 @@ class TabletModeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) {
+        return try {
+            if (intent == null) {
+                stopSelf()
+                START_NOT_STICKY
+            } else {
+                when (intent.action) {
+                    ACTION_STOP -> {
+                        stopSelf()
+                        START_NOT_STICKY
+                    }
+                    ACTION_MIRROR_FALLBACK -> {
+                        if (isRunning && !isMirroringMainDisplay) {
+                            switchToMirrorDisplay()
+                        }
+                        START_NOT_STICKY
+                    }
+                    ACTION_START -> {
+                        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                        val resultData: Intent? =
+                            IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
+
+                        if (resultCode != Activity.RESULT_OK || resultData == null) {
+                            Log.w(TAG, "Início solicitado sem consentimento válido do MediaProjection")
+                            stopSelf()
+                            START_NOT_STICKY
+                        } else {
+                            // Android 14+: só entra em foreground com tipo mediaProjection depois de
+                            // receber resultCode/data válidos, e ANTES de getMediaProjection().
+                            startForegroundWithNotification()
+
+                            if (!isRunning) {
+                                startProjection(resultCode, resultData)
+                            }
+                            START_NOT_STICKY
+                        }
+                    }
+                    else -> {
+                        stopSelf()
+                        START_NOT_STICKY
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao iniciar serviço de voz: ${e.message}", e)
+            saveCrashToPreferences(e)
+            // Tenta mostrar erro na UI se houver activity ativa
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(
+                    this,
+                    "Erro ao iniciar serviço: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             stopSelf()
-            return START_NOT_STICKY
+            START_NOT_STICKY
         }
-        when (intent.action) {
-            ACTION_STOP -> {
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_MIRROR_FALLBACK -> {
-                if (isRunning && !isMirroringMainDisplay) {
-                    switchToMirrorDisplay()
-                }
-                return START_NOT_STICKY
-            }
-            ACTION_START -> {
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
-                val resultData: Intent? =
-                    IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
+    }
 
-                if (resultCode != Activity.RESULT_OK || resultData == null) {
-                    Log.w(TAG, "Início solicitado sem consentimento válido do MediaProjection")
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-
-                // Android 14+: só entra em foreground com tipo mediaProjection depois de
-                // receber resultCode/data válidos, e ANTES de getMediaProjection().
-                startForegroundWithNotification()
-
-                if (!isRunning) {
-                    startProjection(resultCode, resultData)
-                }
-                return START_NOT_STICKY
-            }
-            else -> {
-                stopSelf()
-                return START_NOT_STICKY
-            }
+    /** Salva um erro de crash nas SharedPreferences para exibição posterior na MainActivity. */
+    private fun saveCrashToPreferences(throwable: Throwable) {
+        try {
+            val prefs = getSharedPreferences(PREFS_ERROR, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(PREF_ERROR_TITLE, throwable.javaClass.simpleName)
+                .putString(PREF_ERROR_MESSAGE, throwable.message ?: throwable.toString())
+                .putString(PREF_ERROR_STACK, Log.getStackTraceString(throwable))
+                .apply()
+        } catch (e: Exception) {
+            Log.e(TAG, "Erro ao salvar crash nas preferências: ${e.message}", e)
         }
     }
 
@@ -456,6 +492,8 @@ class TabletModeService : Service() {
                         }
                     } catch (e3: Exception) {
                         Log.e(TAG, "Falha ao iniciar MediaCodec em qualquer resolução/FPS: ${e3.message}")
+                        // Salva erro para exibição na MainActivity
+                        saveCrashToPreferences(e3)
                         // Mostra erro na tela via Handler + Toast
                         Handler(Looper.getMainLooper()).post {
                             Toast.makeText(
@@ -513,6 +551,8 @@ class TabletModeService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao iniciar o VirtualDisplay", e)
+            // Salva erro para exibição na MainActivity
+            saveCrashToPreferences(e)
             // Não chama stopSelf() aqui para não travar o serviço;
             // apenas limpa recursos parciais e deixa o estado ser reportado via broadcast.
             cleanupPartial()
