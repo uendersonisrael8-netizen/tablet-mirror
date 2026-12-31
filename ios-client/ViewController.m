@@ -11,7 +11,21 @@
 #import <dispatch/dispatch.h>
 
 static NSString * const kLastHostKey = @"lastHost";
+static NSString * const kUsbTetheringModeKey = @"usbTetheringMode";
 static const uint16_t kServerPort = 8080;
+
+// Sub-redes comuns de USB tethering para auto-descoberta.
+static const char * const kUsbTetheringSubnets[] = {
+    "192.168.42.",   // Android USB tethering padrão
+    "192.168.43.",   // Android USB tethering alternativo
+    "172.20.10.",    // iOS/macOS USB tethering
+    "192.168.208.",  // Samsung USB tethering
+    "192.168.212.",  // Xiaomi USB tethering
+    "10.42.0.",      // Linux/outros USB tethering
+    NULL
+};
+
+static const size_t kUsbTetheringSubnetCount = 6;
 
 @interface ViewController () <MirrorClientDelegate, VideoViewDelegate, UITextFieldDelegate>
 @end
@@ -22,6 +36,7 @@ static const uint16_t kServerPort = 8080;
     UITextField *_hostField;
     UIButton *_connectButton;
     UILabel *_statusLabel;
+    UIButton *_usbButton;          // Botão "Conexão via Cabo (USB)"
 
     VideoView *_videoView;
     UIButton *_disconnectButton;
@@ -31,6 +46,7 @@ static const uint16_t kServerPort = 8080;
     MirrorClient *_client;
     BOOL _connecting;
     BOOL _isLandscape;
+    BOOL _usbTetheringMode;        // Modo USB tethering ativo
 }
 
 #pragma mark - Ciclo de vida
@@ -57,6 +73,11 @@ static const uint16_t kServerPort = 8080;
         if (savedHost != nil) {
             _hostField.text = savedHost;
         }
+    }
+    // Restaura modo USB tethering se estava ativo.
+    _usbTetheringMode = [[NSUserDefaults standardUserDefaults] boolForKey:kUsbTetheringModeKey];
+    if (_usbTetheringMode) {
+        _statusLabel.text = @"Modo USB tethering ativo. Toque em Conectar.";
     }
 }
 
@@ -131,7 +152,8 @@ static const uint16_t kServerPort = 8080;
     _titleLabel.frame = CGRectMake(0.0f, height * 0.20f, width, 44.0f);
     _hostField.frame = CGRectMake(centerX - fieldWidth / 2.0f, fieldY, fieldWidth, 44.0f);
     _connectButton.frame = CGRectMake(centerX - fieldWidth / 2.0f, fieldY + 64.0f, fieldWidth, 52.0f);
-    _statusLabel.frame = CGRectMake(centerX - fieldWidth / 2.0f, fieldY + 132.0f, fieldWidth, 48.0f);
+    _usbButton.frame = CGRectMake(centerX - fieldWidth / 2.0f, fieldY + 128.0f, fieldWidth, 44.0f);
+    _statusLabel.frame = CGRectMake(centerX - fieldWidth / 2.0f, fieldY + 186.0f, fieldWidth, 48.0f);
 }
 
 - (NSUInteger)supportedInterfaceOrientations {
@@ -204,6 +226,21 @@ static const uint16_t kServerPort = 8080;
                        action:@selector(connectTapped)
              forControlEvents:UIControlEventTouchUpInside];
     [_connectionPanel addSubview:_connectButton];
+
+    // Botão "Conexão via Cabo (USB)" - varre sub-redes USB tethering automaticamente.
+    _usbButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _usbButton.backgroundColor = [UIColor colorWithRed:0.12f green:0.65f blue:0.28f alpha:1.0f];
+    [_usbButton setTitle:@"Conexão via Cabo (USB)" forState:UIControlStateNormal];
+    [_usbButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_usbButton setTitleColor:[UIColor colorWithWhite:1.0f alpha:0.5f]
+                     forState:UIControlStateDisabled];
+    _usbButton.titleLabel.font = [UIFont boldSystemFontOfSize:18.0f];
+    _usbButton.layer.cornerRadius = 8.0f;
+    _usbButton.clipsToBounds = YES;
+    [_usbButton addTarget:self
+                   action:@selector(usbButtonTapped)
+         forControlEvents:UIControlEventTouchUpInside];
+    [_connectionPanel addSubview:_usbButton];
 
     _statusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _statusLabel.textColor = [UIColor colorWithWhite:0.70f alpha:1.0f];
@@ -314,6 +351,62 @@ static const uint16_t kServerPort = 8080;
     });
 }
 
+// Varredura rápida de sub-redes USB tethering comuns.
+- (NSString *)scanUsbTetheringSubnets {
+    for (size_t i = 0; i < kUsbTetheringSubnetCount; i++) {
+        const char *subnet = kUsbTetheringSubnets[i];
+        // Tenta IPs comuns: .1 (gateway), .100-.110 (DHCP range comum)
+        for (int lastOctet = 1; lastOctet <= 110; lastOctet++) {
+            if (lastOctet != 1 && (lastOctet < 100 || lastOctet > 110)) continue;
+            
+            char ipBuffer[32];
+            snprintf(ipBuffer, sizeof(ipBuffer), "%s%d", subnet, lastOctet);
+            NSString *ip = [NSString stringWithUTF8String:ipBuffer];
+            
+            // Tenta conectar com timeout curto (500ms).
+            MirrorClient *testClient = [[MirrorClient alloc] init];
+            NSString *error = [testClient connectToHost:ip port:kServerPort];
+            if (error == nil) {
+                [testClient disconnect];
+                return [NSString stringWithUTF8String:ipBuffer];
+            }
+            [testClient disconnect];
+        }
+    }
+    return nil;
+}
+
+// Botão "Conexão via Cabo (USB)" - varre sub-redes USB tethering comuns.
+- (void)usbButtonTapped {
+    if (_connecting || _client.isConnected) {
+        return;
+    }
+
+    _usbTetheringMode = YES;
+    _usbButton.enabled = NO;
+    _connectButton.enabled = NO;
+    _statusLabel.text = @"Procurando interface USB tethering...";
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *foundIp = [self scanUsbTetheringSubnets];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            _usbButton.enabled = YES;
+            _connectButton.enabled = YES;
+
+            if (foundIp) {
+                _hostField.text = foundIp;
+                _usbTetheringMode = YES;
+                [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kUsbTetheringModeKey];
+                [[NSUserDefaults standardUserDefaults] synchronize];
+                _statusLabel.text = [NSString stringWithFormat:@"USB detectado: %@. Toque em Conectar.", foundIp];
+            } else {
+                _usbTetheringMode = NO;
+                _statusLabel.text = @"Nenhuma interface USB tethering encontrada. Digite o IP manualmente.";
+            }
+        });
+    });
+}
+
 - (void)showStreaming {
     [_videoView clearImage];
     _connectionPanel.hidden = YES;
@@ -340,6 +433,8 @@ static const uint16_t kServerPort = 8080;
 
     _connecting = NO;
     _connectButton.enabled = YES;
+    _usbButton.enabled = YES;
+    _usbTetheringMode = NO;
 
     [_videoView clearImage];
     _videoView.hidden = YES;

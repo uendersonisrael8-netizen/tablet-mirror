@@ -340,25 +340,27 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
         return;
     }
 
-    const uint8_t *bytes = (const uint8_t *)data.bytes;
-    NSUInteger length = data.length;
-    NSUInteger sent = 0;
-
-    @synchronized(self) {
-        if (!_connected || _socketFD < 0) {
-            return;
-        }
-        while (sent < length) {
-            ssize_t result = send(_socketFD, bytes + sent, length - sent, 0);
-            if (result > 0) {
-                sent += (NSUInteger)result;
-            } else if (result < 0 && errno == EINTR) {
-                continue;
-            } else {
-                break;
+    // Envia toques em fila de alta prioridade para não bloquear a thread principal (60 FPS).
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        @synchronized(self) {
+            if (!_connected || _socketFD < 0) {
+                return;
+            }
+            const uint8_t *bytes = (const uint8_t *)data.bytes;
+            NSUInteger length = data.length;
+            NSUInteger sent = 0;
+            while (sent < length) {
+                ssize_t result = send(_socketFD, bytes + sent, length - sent, 0);
+                if (result > 0) {
+                    sent += (NSUInteger)result;
+                } else if (result < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    break;
+                }
             }
         }
-    }
+    });
 }
 
 @end

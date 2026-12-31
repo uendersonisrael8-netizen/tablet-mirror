@@ -5,30 +5,34 @@ import java.io.BufferedReader
 import java.io.DataOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Servidor TCP do modo tablet (porta 8080, com fallback para 8888).
  *
- * Protocolo com o cliente iPad (mesma conexÃ£o TCP):
- *  - Servidor -> iPad: loop de vÃ­deo a atÃ© 30 FPS. Cada frame Ã© enviado como
+ * Protocolo com o cliente iPad (mesma conexão TCP):
+ *  - Servidor -> iPad: loop de vídeo a até 60 FPS. Cada frame é enviado como
  *    [4 bytes: tamanho big-endian via DataOutputStream.writeInt] + [bytes do JPEG].
- *    Frames repetidos (mesma referÃªncia de TabletModeService.latestFrame()) sÃ£o pulados.
+ *    Frames repetidos (mesma referência de TabletModeService.latestFrame()) são pulados.
  *  - iPad -> Servidor: linhas de texto "DOWN,slot,x,y", "MOVE,slot,x,y", "UP,slot,x,y"
- *    (slot de 0 a 4) em coordenadas 1024x768. Quando o Shizuku estÃ¡ ativo e com
- *    permissÃ£o, os toques sÃ£o injetados diretamente no display virtual via
- *    InputManager (ShizukuInputInjector); caso contrÃ¡rio, caem no
+ *    (slot de 0 a 4) em coordenadas 1024x768. Quando o Shizuku está ativo e com
+ *    permissão, os toques são injetados diretamente no display virtual via
+ *    InputManager (ShizukuInputInjector); caso contrário, caem no
  *    RemoteTouchService (AccessibilityService) como fallback. O formato antigo
  *    sem slot ("DOWN,x,y") continua aceito.
  *
- * O bind e o accept() rodam em uma thread prÃ³pria (nunca na main thread, para evitar
+ * O bind e o accept() rodam em uma thread própria (nunca na main thread, para evitar
  * NetworkOnMainThreadException). O ServerSocket fica aberto durante todo o loop de
- * accept() e sÃ³ Ã© fechado por stop() ou quando o loop termina por erro.
+ * accept() e só é fechado por stop() ou quando o loop termina por erro.
  */
 class MirrorTcpServer(
     private val port: Int = DEFAULT_PORT,
@@ -42,16 +46,26 @@ class MirrorTcpServer(
         const val FALLBACK_PORT = 8888
         const val BIND_ADDRESS = "0.0.0.0"
 
-        private const val TARGET_FPS = 30
+        private const val TARGET_FPS = 60
         private const val FRAME_INTERVAL_NANOS = 1_000_000_000L / TARGET_FPS
-        private const val IDLE_POLL_MS = 4L
+        private const val IDLE_POLL_MS = 2L
 
-        /** Porta em que o servidor estÃ¡ escutando (0 quando nÃ£o estÃ¡ ativo). */
+        /** Sub-redes comuns de USB Tethering para auto-descoberta no cliente iOS. */
+        private const val USB_TETHERING_SUBNETS = listOf(
+            "192.168.42.",   // Android USB tethering padrão
+            "192.168.43.",   // Android USB tethering alternativo
+            "172.20.10.",    // iOS/macOS USB tethering
+            "192.168.208.",  // Samsung USB tethering
+            "192.168.212.",  // Xiaomi USB tethering
+            "10.42.0.",      // Linux/outros USB tethering
+        )
+
+        /** Porta em que o servidor está escutando (0 quando não está ativo). */
         @Volatile
         var activePort: Int = 0
             internal set
 
-        /** Mensagem exata da exceÃ§Ã£o que impediu o servidor de escutar, ou null se OK. */
+        /** Mensagem exata da exceção que impediu o servidor de escutar, ou null se OK. */
         @Volatile
         var lastError: String? = null
             internal set
@@ -60,12 +74,39 @@ class MirrorTcpServer(
         @Volatile
         private var listeningSocket: ServerSocket? = null
 
-        /** SÃ³ Ã© true quando o ServerSocket estÃ¡ de fato aberto e vinculado a uma porta. */
+        /** Só é true quando o ServerSocket está de fato aberto e vinculado a uma porta. */
         val isListening: Boolean
             get() {
                 val socket = listeningSocket ?: return false
                 return socket.isBound && !socket.isClosed
             }
+
+        /** Retorna lista de IPs locais que pertencem a interfaces USB tethering/RNDIS. */
+        fun getUsbTetheringIps(): List<String> {
+            val ips = mutableListOf<String>()
+            try {
+                val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+                for (iface in interfaces) {
+                    val name = iface.name.lowercase()
+                    if (name.contains("rndis") || name.contains("usb") ||
+                        name.contains("rndis0") || name.contains("usb0") ||
+                        name.contains("rndis1") || name.contains("usb1")) {
+                        val addresses = Collections.list(iface.inetAddresses)
+                        for (addr in addresses) {
+                            if (addr is Inet4Address) {
+                                val ip = addr.hostAddress
+                                if (USB_TETHERING_SUBNETS.any { ip.startsWith(it) }) {
+                                    ips.add(ip)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Falha ao enumerar interfaces USB: ${e.message}")
+            }
+            return ips
+        }
     }
 
     private val lock = Any()
@@ -81,7 +122,7 @@ class MirrorTcpServer(
     /**
      * Inicia o servidor em uma thread separada. Tenta escutar em 0.0.0.0 na porta
      * configurada (8080) e, se o ServerSocket falhar, tenta a porta 8888.
-     * O resultado fica disponÃ­vel em [activePort] / [lastError] / [isListening]
+     * O resultado fica disponível em [activePort] / [lastError] / [isListening]
      * e dispara [onStateChanged].
      */
     fun start() {
@@ -176,7 +217,7 @@ class MirrorTcpServer(
                 activePort = 0
                 lastError = lastException?.message ?: lastException?.toString()
                     ?: "Falha desconhecida ao abrir o ServerSocket"
-                Log.e(TAG, "Servidor TCP nÃ£o iniciou: $lastError")
+                Log.e(TAG, "Servidor TCP não iniciou: $lastError")
                 onStateChanged?.invoke()
                 return
             }
@@ -184,7 +225,7 @@ class MirrorTcpServer(
             serverSocket = boundSocket
             activePort = boundPort
             lastError = null
-            // SÃ³ publica o estado "ativo" depois que o socket estÃ¡ bound e aberto.
+            // Só publica o estado "ativo" depois que o socket está bound e aberto.
             listeningSocket = boundSocket
             socketToAccept = boundSocket
         }
@@ -278,7 +319,7 @@ class MirrorTcpServer(
             RemoteTouchService.instance?.releaseAllTouches()
         }
 
-        /** Envia frames JPEG novos a atÃ© 30 FPS, com prefixo de tamanho de 4 bytes. */
+        /** Envia frames JPEG novos a até 60 FPS, com prefixo de tamanho de 4 bytes. */
         /** Envia apenas o frame JPEG mais recente (zero buffer). Se a rede estiver lenta,
          *  frames antigos são descartados e a qualidade é reduzida de forma adaptativa. */
         private fun videoLoop() {
@@ -329,7 +370,7 @@ class MirrorTcpServer(
                 close()
             }
         }
-        /** LÃª comandos de toque enviados pelo iPad e injeta via Shizuku ou AccessibilityService. */
+        /** Lê comandos de toque enviados pelo iPad e injeta via Shizuku ou AccessibilityService. */
         private fun commandLoop() {
             try {
                 val reader = BufferedReader(
@@ -354,7 +395,7 @@ class MirrorTcpServer(
                     } else {
                         Log.w(
                             TAG,
-                            "Toque ignorado (Shizuku indisponÃ­vel e RemoteTouchService inativo): $command"
+                            "Toque ignorado (Shizuku indisponível e RemoteTouchService inativo): $command"
                         )
                     }
                 }
