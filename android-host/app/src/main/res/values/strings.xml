@@ -14,6 +14,7 @@
     <string name="notification_stop">Parar</string>
 
     <string name="address_format">IP Wi-Fi: %1$s\nPorta: %2$d</string>
+    <string name="address_ip_only">IP Wi-Fi: %1$s</string>
     <string name="address_unavailable">Wi-Fi indisponível — conecte o celular a uma rede local</string>
     <string name="server_status_active">Servidor ativo na porta %1$d</string>
     <string name="server_status_failed">Servidor falhou: %1$s</string>

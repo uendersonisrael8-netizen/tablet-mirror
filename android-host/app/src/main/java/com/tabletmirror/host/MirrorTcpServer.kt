@@ -23,8 +23,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    (slot de 0 a 4) em coordenadas 1024x768, repassadas ao RemoteTouchService para
  *    injeção via dispatchGesture. O formato antigo sem slot ("DOWN,x,y") continua aceito.
  *
- * O bind do ServerSocket acontece sempre em uma thread própria: abrir sockets na
- * main thread lança NetworkOnMainThreadException no Android.
+ * O bind e o accept() rodam em uma thread própria (nunca na main thread, para evitar
+ * NetworkOnMainThreadException). O ServerSocket fica aberto durante todo o loop de
+ * accept() e só é fechado por stop() ou quando o loop termina por erro.
  */
 class MirrorTcpServer(
     private val port: Int = DEFAULT_PORT,
@@ -47,16 +48,27 @@ class MirrorTcpServer(
         var activePort: Int = 0
             internal set
 
-        /** Mensagem exata da exceção ao abrir o ServerSocket, ou null se abriu normalmente. */
+        /** Mensagem exata da exceção que impediu o servidor de escutar, ou null se OK. */
         @Volatile
         var lastError: String? = null
             internal set
+
+        /** Socket atualmente em accept(); usado para confirmar isBound && !isClosed. */
+        @Volatile
+        private var listeningSocket: ServerSocket? = null
+
+        /** Só é true quando o ServerSocket está de fato aberto e vinculado a uma porta. */
+        val isListening: Boolean
+            get() {
+                val socket = listeningSocket ?: return false
+                return socket.isBound && !socket.isClosed
+            }
     }
 
+    private val lock = Any()
     private val running = AtomicBoolean(false)
     private val clients = CopyOnWriteArrayList<ClientConnection>()
 
-    @Volatile
     private var serverSocket: ServerSocket? = null
     private var serverThread: Thread? = null
 
@@ -66,42 +78,55 @@ class MirrorTcpServer(
     /**
      * Inicia o servidor em uma thread separada. Tenta escutar em 0.0.0.0 na porta
      * configurada (8080) e, se o ServerSocket falhar, tenta a porta 8888.
-     * O resultado fica disponível em [activePort] / [lastError] e dispara [onStateChanged].
+     * O resultado fica disponível em [activePort] / [lastError] / [isListening]
+     * e dispara [onStateChanged].
      */
     fun start() {
         if (!running.compareAndSet(false, true)) return
 
         activePort = 0
         lastError = null
+        listeningSocket = null
 
         val thread = Thread({ bindAndAcceptLoop() }, "MirrorTcpServer").apply {
             isDaemon = true
         }
-        serverThread = thread
-        thread.start()
+        synchronized(lock) {
+            if (!running.get()) return
+            serverThread = thread
+            thread.start()
+        }
     }
 
     fun stop() {
-        val wasRunning = running.compareAndSet(true, false)
-        val socket = serverSocket
-        serverSocket = null
+        val socketToClose: ServerSocket?
+        val threadToInterrupt: Thread?
+        val wasActive: Boolean
 
-        if (wasRunning || socket != null) {
+        synchronized(lock) {
+            wasActive = running.compareAndSet(true, false) || serverSocket != null
+            socketToClose = serverSocket
+            serverSocket = null
+            threadToInterrupt = serverThread
+            serverThread = null
+            listeningSocket = null
+            activePort = 0
+            lastError = null
+        }
+
+        if (wasActive) {
             try {
-                socket?.close()
-            } catch (_: IOException) {
+                socketToClose?.close()
+            } catch (_: Exception) {
             }
 
             clients.forEach { it.close() }
             clients.clear()
 
-            serverThread?.interrupt()
-            serverThread = null
+            threadToInterrupt?.interrupt()
             Log.i(TAG, "Servidor TCP encerrado")
         }
 
-        activePort = 0
-        lastError = null
         onStateChanged?.invoke()
     }
 
@@ -122,69 +147,98 @@ class MirrorTcpServer(
                 break
             } catch (e: Exception) {
                 lastException = e
-                Log.e(TAG, "Falha ao abrir ServerSocket em $BIND_ADDRESS:$candidate", e)
+                lastError = e.message ?: e.toString()
+                Log.e(
+                    TAG,
+                    "Falha ao abrir ServerSocket em $BIND_ADDRESS:$candidate: ${e.message}",
+                    e
+                )
             }
         }
 
-        if (!running.get()) {
-            // stop() foi chamado enquanto o bind estava em andamento.
-            try {
-                boundSocket?.close()
-            } catch (_: IOException) {
+        val socketToAccept: ServerSocket
+        synchronized(lock) {
+            if (!running.get()) {
+                // stop() foi chamado enquanto o bind estava em andamento.
+                try {
+                    boundSocket?.close()
+                } catch (_: Exception) {
+                }
+                return
             }
-            return
+
+            if (boundSocket == null) {
+                running.set(false)
+                listeningSocket = null
+                activePort = 0
+                lastError = lastException?.message ?: lastException?.toString()
+                    ?: "Falha desconhecida ao abrir o ServerSocket"
+                Log.e(TAG, "Servidor TCP não iniciou: $lastError")
+                onStateChanged?.invoke()
+                return
+            }
+
+            serverSocket = boundSocket
+            activePort = boundPort
+            lastError = null
+            // Só publica o estado "ativo" depois que o socket está bound e aberto.
+            listeningSocket = boundSocket
+            socketToAccept = boundSocket
         }
 
-        if (boundSocket == null) {
-            running.set(false)
-            activePort = 0
-            lastError = lastException?.message ?: lastException?.toString()
-                ?: "Falha desconhecida ao abrir o ServerSocket"
-            Log.e(TAG, "Servidor TCP não iniciou: $lastError")
-            onStateChanged?.invoke()
-            return
-        }
-
-        serverSocket = boundSocket
-        activePort = boundPort
-        lastError = null
         Log.i(TAG, "Servidor TCP escutando em $BIND_ADDRESS:$boundPort")
         onStateChanged?.invoke()
 
-        acceptLoop(boundSocket)
+        acceptLoop(socketToAccept)
     }
 
     private fun acceptLoop(socket: ServerSocket) {
         var acceptError: String? = null
 
-        while (running.get()) {
-            val clientSocket: Socket = try {
-                socket.accept()
-            } catch (e: IOException) {
-                if (running.get()) {
-                    acceptError = e.message ?: e.toString()
-                    Log.w(TAG, "accept() falhou", e)
+        try {
+            while (running.get()) {
+                val clientSocket: Socket = try {
+                    socket.accept()
+                } catch (e: Exception) {
+                    if (running.get()) {
+                        acceptError = e.message ?: e.toString()
+                        Log.w(TAG, "accept() falhou: $acceptError", e)
+                    }
+                    break
                 }
-                break
+
+                try {
+                    clientSocket.tcpNoDelay = true
+                    clientSocket.keepAlive = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Falha ao configurar socket do cliente", e)
+                }
+
+                val client = ClientConnection(clientSocket)
+                clients.add(client)
+                client.start()
+                Log.i(TAG, "Cliente conectado: ${clientSocket.inetAddress?.hostAddress}")
             }
-
-            try {
-                clientSocket.tcpNoDelay = true
-                clientSocket.keepAlive = true
-            } catch (e: IOException) {
-                Log.w(TAG, "Falha ao configurar socket do cliente", e)
+        } catch (e: Exception) {
+            if (running.get()) {
+                acceptError = e.message ?: e.toString()
+                Log.e(TAG, "Erro inesperado no servidor TCP: $acceptError", e)
             }
-
-            val client = ClientConnection(clientSocket)
-            clients.add(client)
-            client.start()
-            Log.i(TAG, "Cliente conectado: ${clientSocket.inetAddress?.hostAddress}")
-        }
-
-        if (acceptError != null && running.compareAndSet(true, false)) {
-            activePort = 0
-            lastError = acceptError
-            onStateChanged?.invoke()
+        } finally {
+            if (acceptError != null) {
+                try {
+                    socket.close()
+                } catch (_: Exception) {
+                }
+                synchronized(lock) {
+                    if (running.compareAndSet(true, false)) {
+                        listeningSocket = null
+                        activePort = 0
+                        lastError = acceptError
+                        onStateChanged?.invoke()
+                    }
+                }
+            }
         }
     }
 

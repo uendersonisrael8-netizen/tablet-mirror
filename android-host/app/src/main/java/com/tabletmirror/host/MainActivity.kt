@@ -173,22 +173,21 @@ class MainActivity : Activity() {
             else -> getString(R.string.status_stopped)
         }
 
+        // Só considera o servidor ativo quando o ServerSocket está bound e aberto.
+        val listening = MirrorTcpServer.isListening
         val activePort = MirrorTcpServer.activePort
         val serverError = MirrorTcpServer.lastError
         val ip = findLocalWifiIp()
-        addressText.text = if (ip != null) {
-            getString(
-                R.string.address_format,
-                ip,
-                if (activePort != 0) activePort else MirrorTcpServer.DEFAULT_PORT
-            )
-        } else {
-            getString(R.string.address_unavailable)
+        addressText.text = when {
+            ip == null -> getString(R.string.address_unavailable)
+            listening && activePort != 0 -> getString(R.string.address_format, ip, activePort)
+            else -> getString(R.string.address_ip_only, ip)
         }
 
         serverStatusText.text = when {
+            listening && activePort != 0 ->
+                getString(R.string.server_status_active, activePort)
             serverError != null -> getString(R.string.server_status_failed, serverError)
-            activePort != 0 -> getString(R.string.server_status_active, activePort)
             running -> getString(R.string.server_status_starting)
             else -> getString(R.string.server_status_stopped)
         }

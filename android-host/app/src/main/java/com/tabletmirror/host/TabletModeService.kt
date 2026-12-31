@@ -150,10 +150,6 @@ class TabletModeService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                // Android 14+: entrar em foreground com tipo mediaProjection
-                // ANTES de chamar MediaProjectionManager.getMediaProjection().
-                startForegroundWithNotification()
-
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData: Intent? =
                     IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
@@ -163,6 +159,10 @@ class TabletModeService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+
+                // Android 14+: só entra em foreground com tipo mediaProjection depois de
+                // receber resultCode/data válidos, e ANTES de getMediaProjection().
+                startForegroundWithNotification()
 
                 if (!isRunning) {
                     startProjection(resultCode, resultData)
@@ -201,13 +201,13 @@ class TabletModeService : Service() {
             }
             mediaProjection = projection
 
+            // Android 14+: o callback precisa ser registrado antes de createVirtualDisplay().
+            projection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
+
             val thread = HandlerThread("TabletModeCapture").apply { start() }
             captureThread = thread
             val handler = Handler(thread.looper)
             captureHandler = handler
-
-            // Android 14+: o callback precisa ser registrado antes de createVirtualDisplay().
-            projection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
 
             val width = VIRTUAL_DISPLAY_WIDTH
             val height = VIRTUAL_DISPLAY_HEIGHT
