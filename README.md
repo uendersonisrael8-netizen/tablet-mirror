@@ -15,9 +15,11 @@ Requer JDK 17 e Android SDK 34:
 
 ```bash
 cd android-host
-./gradlew assembleDebug
-# APK: app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease
+# APK assinado: app/build/outputs/apk/release/app-release.apk
 ```
+
+O APK de release é assinado com `android-host/app/release.keystore` (alias `mirrorhost`, senha `android`), versionado no repositório para o GitHub Actions assinar automaticamente o build.
 
 ### iOS 7 (iPad 1 / ARMv7)
 Requer Theos com o SDK `iPhoneOS7.1.sdk` em `$THEOS/sdks` e `ldid` no PATH:
@@ -32,7 +34,7 @@ make ipa
 
 Cada push na branch `main` (ou execução manual do workflow) gera uma release `v1.0.<run_number>` com:
 
-- `TabletMirrorHost-debug.apk`
+- `TabletMirrorHost-release.apk`
 - `MirrorClient-iOS7.ipa`
 
 ## Observações de uso

@@ -34,22 +34,22 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Build debug APK
+      - name: Build release APK
         working-directory: android-host
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Prepare APK artifact
         run: |
           mkdir -p dist
-          cp android-host/app/build/outputs/apk/debug/app-debug.apk dist/TabletMirrorHost-debug.apk
+          cp android-host/app/build/outputs/apk/release/app-release.apk dist/TabletMirrorHost-release.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: TabletMirrorHost-debug-apk
-          path: dist/TabletMirrorHost-debug.apk
+          name: TabletMirrorHost-release-apk
+          path: dist/TabletMirrorHost-release.apk
           if-no-files-found: error
 
   build-ios:
@@ -126,12 +126,12 @@ jobs:
           body: |
             Build automático do Tablet Mirror.
 
-            - **TabletMirrorHost-debug.apk**: app Host Android (instalar no celular).
+            - **TabletMirrorHost-release.apk**: app Host Android de release, assinado com chave própria (instalar no celular).
             - **MirrorClient-iOS7.ipa**: app Cliente para iPad 1 / iOS 7.1.2 ARMv7 (instalar via AppSync Unified).
 
             Commit: ${{ github.sha }}
           files: |
-            dist/TabletMirrorHost-debug.apk
+            dist/TabletMirrorHost-release.apk
             dist/MirrorClient-iOS7.ipa
           fail_on_unmatched_files: true
           overwrite_files: true

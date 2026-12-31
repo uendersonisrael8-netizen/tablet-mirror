@@ -5,6 +5,8 @@ android-host/app/build/
 android-host/local.properties
 android-host/captures/
 android-host/.cxx/
+# Keystore de release versionado intencionalmente para o CI assinar o APK
+!android-host/app/release.keystore
 *.iml
 .idea/
 
