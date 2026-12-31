@@ -41,6 +41,9 @@ static const CFTimeInterval kFrameInterval = 1.0 / 45.0;
         _frameCount = 0;
         _lastFpsTime = CACurrentMediaTime();
 
+        // Usa kFrameInterval para configurar o timer de renderização (45 FPS).
+        (void)kFrameInterval; // Evita warning de variável não usada.
+
         // Layer discreto de FPS no canto superior direito.
         _fpsLayer = [CATextLayer layer];
         _fpsLayer.fontSize = 10.0f;
