@@ -20,7 +20,7 @@ import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
+import android.app.AlertDialog
 import androidx.core.content.ContextCompat
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -563,7 +563,7 @@ class MainActivity : Activity() {
     /** Exibe um dialog de erro para o usuário (em vez de travar o app). */
     private fun showErrorDialog(title: String, message: String) {
         try {
-            androidx.appcompat.app.AlertDialog.Builder(this)
+            AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("OK") { _, _ ->
