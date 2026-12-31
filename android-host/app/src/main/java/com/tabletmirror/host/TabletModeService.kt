@@ -165,6 +165,17 @@ class TabletModeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var tcpServer: MirrorTcpServer? = null
 
+    /**
+     * Aplica o override de display (wm size 768x1024 + wm density 160) via Shizuku
+     * assim que o Shizuku ficar pronto enquanto o Modo Tablet estiver ativo (ex.: o
+     * usuário concede a permissão depois de iniciar o modo).
+     */
+    private val shizukuStateListener: () -> Unit = {
+        if (isRunning && ShizukuBridge.isReady) {
+            ShizukuBridge.applyTabletDisplayOverride()
+        }
+    }
+
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             Log.i(TAG, "MediaProjection encerrado pelo sistema")
@@ -207,6 +218,7 @@ class TabletModeService : Service() {
         serviceInstance = this
         createNotificationChannel()
         acquireWakeLock()
+        ShizukuBridge.addListener(shizukuStateListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -259,6 +271,7 @@ class TabletModeService : Service() {
     }
 
     override fun onDestroy() {
+        ShizukuBridge.removeListener(shizukuStateListener)
         cleanup()
         if (serviceInstance === this) {
             serviceInstance = null
@@ -282,6 +295,16 @@ class TabletModeService : Service() {
 
             // Android 14+: o callback precisa ser registrado antes de createVirtualDisplay().
             projection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
+
+            // Força a proporção 4:3 de tablet no display padrão via Shizuku (wm size
+            // 768x1024 + wm density 160) para que o que o MediaProjection espelha não
+            // tenha a proporção estreita da tela física. Se o Shizuku ainda não estiver
+            // pronto, o listener shizukuStateListener aplica quando a permissão vier.
+            if (ShizukuBridge.isReady) {
+                ShizukuBridge.applyTabletDisplayOverride()
+            } else {
+                Log.i(TAG, "Override de display adiado: Shizuku não está pronto (${ShizukuBridge.state})")
+            }
 
             val thread = HandlerThread("TabletModeCapture").apply { start() }
             captureThread = thread
@@ -491,6 +514,15 @@ class TabletModeService : Service() {
         val wasRunning = isRunning
         isRunning = false
         isMirroringMainDisplay = false
+
+        // Restauração obrigatória: volta o celular ao tamanho/densidade normais
+        // (wm size reset + wm density reset) via Shizuku, antes de qualquer outro
+        // passo, para garantir que o display padrão não fique forçado.
+        if (ShizukuBridge.isReady) {
+            ShizukuBridge.resetDisplayOverride()
+        } else {
+            Log.w(TAG, "Reset de display não executado: Shizuku não está pronto (${ShizukuBridge.state})")
+        }
 
         tcpServer?.stop()
         tcpServer = null

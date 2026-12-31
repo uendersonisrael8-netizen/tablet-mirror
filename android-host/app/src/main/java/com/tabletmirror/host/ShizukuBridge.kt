@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.concurrent.CopyOnWriteArrayList
@@ -40,6 +41,15 @@ object ShizukuBridge {
     private const val ROBLOX_PACKAGE = "com.roblox.client"
     private const val ROBLOX_SPLASH_ACTIVITY = "com.roblox.client.startup.ActivitySplash"
     private const val CALLING_PACKAGE = "com.android.shell"
+
+    // Override de display (wm size / wm density) para forçar a proporção 4:3 de
+    // tablet. Executado via IWindowManager (privilégio WRITE_SECURE_SETTINGS do
+    // shell/root do Shizuku).
+    private const val TABLET_DISPLAY_WIDTH = 768
+    private const val TABLET_DISPLAY_HEIGHT = 1024
+    private const val TABLET_DISPLAY_DPI = 160
+    /** UserHandle.USER_CURRENT (constante não pública nos stubs; valor oficial). */
+    private const val USER_CURRENT = -1
 
     enum class State {
         /** Shizuku não está rodando (binder ausente/morto). */
@@ -292,6 +302,99 @@ object ShizukuBridge {
         }
         for (method in clazz.methods) {
             if (method.name == "startActivity" && method.parameterTypes.size == paramCount) {
+                return method
+            }
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------------------
+    // Override de display (wm size / wm density) via IWindowManager
+    // ---------------------------------------------------------------------
+
+    /**
+     * Aplica `wm size 768x1024` + `wm density 160` no display padrão via Shizuku,
+     * fazendo a tela física (e o que o MediaProjection espelha) ter a proporção
+     * 4:3 de tablet. Requer o Shizuku pronto (shell/root tem WRITE_SECURE_SETTINGS).
+     *
+     * Retorna true quando size e density foram aplicados com sucesso.
+     */
+    fun applyTabletDisplayOverride(): Boolean {
+        if (!isReady) {
+            Log.w(TAG, "Override de display ignorado: Shizuku não está pronto (${state.name})")
+            return false
+        }
+        val sizeOk = invokeWindowManager(
+            "setForcedDisplaySize",
+            Display.DEFAULT_DISPLAY, TABLET_DISPLAY_WIDTH, TABLET_DISPLAY_HEIGHT
+        )
+        val densityOk = invokeWindowManager(
+            "setForcedDisplayDensityForUser",
+            Display.DEFAULT_DISPLAY, TABLET_DISPLAY_DPI, USER_CURRENT
+        )
+        Log.i(TAG, "Override de display aplicado: sizeOk=$sizeOk densityOk=$densityOk")
+        return sizeOk && densityOk
+    }
+
+    /**
+     * Restaura `wm size reset` + `wm density reset` no display padrão via Shizuku,
+     * devolvendo o celular ao tamanho/densidade normais. Requer o Shizuku pronto.
+     *
+     * Retorna true quando size e density foram restaurados com sucesso.
+     */
+    fun resetDisplayOverride(): Boolean {
+        if (!isReady) {
+            Log.w(TAG, "Reset de display ignorado: Shizuku não está pronto (${state.name})")
+            return false
+        }
+        val sizeOk = invokeWindowManager("clearForcedDisplaySize", Display.DEFAULT_DISPLAY)
+        val densityOk = invokeWindowManager(
+            "clearForcedDisplayDensityForUser",
+            Display.DEFAULT_DISPLAY, USER_CURRENT
+        )
+        Log.i(TAG, "Reset de display aplicado: sizeOk=$sizeOk densityOk=$densityOk")
+        return sizeOk && densityOk
+    }
+
+    /**
+     * Executa um método do binder IWindowManager via Shizuku (ShizukuBinderWrapper +
+     * reflexão). Os métodos são estáveis entre Android 8 e 14:
+     *  - setForcedDisplaySize(int displayId, int width, int height)
+     *  - clearForcedDisplaySize(int displayId)
+     *  - setForcedDisplayDensityForUser(int displayId, int density, int userId)
+     *  - clearForcedDisplayDensityForUser(int displayId, int userId)
+     */
+    private fun invokeWindowManager(methodName: String, vararg args: Any?): Boolean {
+        return try {
+            val binder: IBinder = SystemServiceHelper.getSystemService("window")
+            val proxy = createServiceProxy("android.view.IWindowManager\$Stub", binder)
+            val method = findMethod(proxy.javaClass, methodName, args.size)
+                ?: throw NoSuchMethodException("$methodName não encontrado em IWindowManager")
+            method.invoke(proxy, *args)
+            true
+        } catch (e: Throwable) {
+            val cause = if (e is InvocationTargetException) e.targetException ?: e else e
+            Log.e(TAG, "Falha ao executar $methodName via Shizuku/IWindowManager", cause)
+            false
+        }
+    }
+
+    private fun findMethod(clazz: Class<*>, name: String, paramCount: Int): Method? {
+        var current: Class<*>? = clazz
+        while (current != null) {
+            for (method in current.declaredMethods) {
+                if (method.name == name && method.parameterTypes.size == paramCount) {
+                    try {
+                        method.isAccessible = true
+                    } catch (_: Exception) {
+                    }
+                    return method
+                }
+            }
+            current = current.superclass
+        }
+        for (method in clazz.methods) {
+            if (method.name == name && method.parameterTypes.size == paramCount) {
                 return method
             }
         }

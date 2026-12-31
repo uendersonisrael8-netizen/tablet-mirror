@@ -40,6 +40,7 @@ Cada push na branch `main` (ou execução manual do workflow) gera uma release `
 ## Observações de uso
 
 - No Android, inicie o modo tablet. Para o modo tablet real (Roblox no VirtualDisplay 1024x768 @ 160 dpi e toque direto no display virtual), instale e inicie o **Shizuku** (via root ou depuração sem fio) e conceda a permissão pelo botão **Conceder permissão do Shizuku** / **Verificar Shizuku**.
+- Com o Shizuku ativo, ao ligar o Modo Tablet o app força `wm size 768x1024` + `wm density 160` no display padrão (via `IWindowManager`), para que a tela capturada pelo MediaProjection tenha a proporção 4:3 de tablet e preencha 100% do iPad sem faixas pretas. Ao parar o serviço, sair do app ou desligar o Modo Tablet, o app restaura automaticamente (`wm size reset` + `wm density reset`).
 - O serviço de Acessibilidade "Controle remoto de toques" é opcional: funciona como fallback de injeção de toque e permite verificar em qual display a janela do Roblox abriu; sem o Shizuku, o app usa o espelhamento ajustado para 1024x768.
 - O iPad e o celular precisam estar na mesma rede Wi-Fi; o IP e a porta aparecem na tela do app Android.
 - Para Android 8/9 (API 26–28), `MotionEvent` não possui `displayId`; nesses casos a injeção no display virtual cai no fallback por Acessibilidade.
