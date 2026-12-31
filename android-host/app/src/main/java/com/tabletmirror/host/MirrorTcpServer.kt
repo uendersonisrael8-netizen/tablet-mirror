@@ -20,8 +20,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    [4 bytes: tamanho big-endian via DataOutputStream.writeInt] + [bytes do JPEG].
  *    Frames repetidos (mesma referência de TabletModeService.latestFrame()) são pulados.
  *  - iPad -> Servidor: linhas de texto "DOWN,slot,x,y", "MOVE,slot,x,y", "UP,slot,x,y"
- *    (slot de 0 a 4) em coordenadas 1024x768, repassadas ao RemoteTouchService para
- *    injeção via dispatchGesture. O formato antigo sem slot ("DOWN,x,y") continua aceito.
+ *    (slot de 0 a 4) em coordenadas 1024x768. Quando o Shizuku está ativo e com
+ *    permissão, os toques são injetados diretamente no display virtual via
+ *    InputManager (ShizukuInputInjector); caso contrário, caem no
+ *    RemoteTouchService (AccessibilityService) como fallback. O formato antigo
+ *    sem slot ("DOWN,x,y") continua aceito.
  *
  * O bind e o accept() rodam em uma thread própria (nunca na main thread, para evitar
  * NetworkOnMainThreadException). O ServerSocket fica aberto durante todo o loop de
@@ -269,6 +272,7 @@ class MirrorTcpServer(
             commandThread?.interrupt()
             clients.remove(this)
             // Se o iPad cair no meio de um toque, solta os dedos no Android.
+            ShizukuInputInjector.releaseAll()
             RemoteTouchService.instance?.releaseAllTouches()
         }
 
@@ -314,7 +318,7 @@ class MirrorTcpServer(
             }
         }
 
-        /** Lê comandos de toque enviados pelo iPad e repassa ao AccessibilityService. */
+        /** Lê comandos de toque enviados pelo iPad e injeta via Shizuku ou AccessibilityService. */
         private fun commandLoop() {
             try {
                 val reader = BufferedReader(
@@ -325,11 +329,22 @@ class MirrorTcpServer(
                     val command = line.trim()
                     if (command.isEmpty()) continue
 
+                    val handledByShizuku = try {
+                        ShizukuInputInjector.tryHandleCommand(command)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Falha ao rotear toque para o Shizuku", e)
+                        false
+                    }
+                    if (handledByShizuku) continue
+
                     val touchService = RemoteTouchService.instance
                     if (touchService != null) {
                         touchService.handleCommand(command)
                     } else {
-                        Log.w(TAG, "Toque ignorado (RemoteTouchService inativo): $command")
+                        Log.w(
+                            TAG,
+                            "Toque ignorado (Shizuku indisponível e RemoteTouchService inativo): $command"
+                        )
                     }
                 }
             } catch (e: IOException) {

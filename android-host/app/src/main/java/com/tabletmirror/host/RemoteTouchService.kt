@@ -4,7 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
+import android.graphics.Point
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +17,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.Locale
 
 /**
@@ -56,9 +60,16 @@ class RemoteTouchService : AccessibilityService() {
         /** Slots de dedo suportados (0 a 4), igual ao limite do cliente iOS. */
         const val MAX_SLOTS = 5
 
+        const val ACTION_TOUCH_SERVICE_STATE_CHANGED =
+            "com.tabletmirror.host.action.TOUCH_SERVICE_STATE_CHANGED"
+
         @Volatile
         var instance: RemoteTouchService? = null
             internal set
+
+        /** True quando o AccessibilityService está conectado e pronto para injetar gestos. */
+        val isActive: Boolean
+            get() = instance != null
 
         /** Verifica se o RemoteTouchService está habilitado nas configurações de Acessibilidade. */
         fun isEnabled(context: Context): Boolean {
@@ -106,6 +117,7 @@ class RemoteTouchService : AccessibilityService() {
         super.onServiceConnected()
         resetAllSlots()
         instance = this
+        notifyStateChanged()
         Log.i(TAG, "RemoteTouchService conectado")
     }
 
@@ -122,7 +134,42 @@ class RemoteTouchService : AccessibilityService() {
     override fun onDestroy() {
         resetAllSlots()
         instance = null
+        notifyStateChanged()
         super.onDestroy()
+    }
+
+    private fun notifyStateChanged() {
+        try {
+            sendBroadcast(
+                Intent(ACTION_TOUCH_SERVICE_STATE_CHANGED).setPackage(packageName)
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Falha ao notificar mudança de estado do serviço de toque", e)
+        }
+    }
+
+    /**
+     * Retorna o display em que há uma janela do pacote informado, ou null se
+     * ainda não foi possível identificar (ex.: app carregando ou serviço sem
+     * permissão de leitura de janelas). Requer flagRetrieveInteractiveWindows.
+     */
+    fun findDisplayForPackage(packageName: String): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return try {
+            val byDisplay = windowsOnAllDisplays
+            for (i in 0 until byDisplay.size()) {
+                val displayId = byDisplay.keyAt(i)
+                for (window in byDisplay.valueAt(i)) {
+                    if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val pkg = window.root?.packageName?.toString()
+                    if (pkg == packageName) return displayId
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "Falha ao consultar janelas por display", e)
+            null
+        }
     }
 
     /** Recebe "DOWN,slot,x,y" | "MOVE,slot,x,y" | "UP,slot,x,y" (pode ser chamado de qualquer thread). */
@@ -176,11 +223,50 @@ class RemoteTouchService : AccessibilityService() {
         }
     }
 
+    /** Display que está recebendo o jogo: virtual (modo tablet) ou padrão (fallback). */
+    private fun targetDisplayId(): Int {
+        if (TabletModeService.isMirroringMainDisplay) return Display.DEFAULT_DISPLAY
+        val virtualId = TabletModeService.virtualDisplayId
+        return if (virtualId > 0) virtualId else Display.DEFAULT_DISPLAY
+    }
+
+    /**
+     * Converte as coordenadas 1024x768 enviadas pelo iPad para as coordenadas
+     * reais do display ativo. No modo virtual (1024x768 @ 160 dpi) o mapeamento
+     * é praticamente 1:1; no fallback de espelhamento, o frame da tela padrão foi
+     * esticado para 1024x768, então a coordenada normalizada é multiplicada pelo
+     * tamanho real do display padrão.
+     */
+    private fun mapCoordinates(rawX: Float, rawY: Float, displayId: Int): Pair<Float, Float> {
+        val virtualWidth = TabletModeService.VIRTUAL_DISPLAY_WIDTH
+        val virtualHeight = TabletModeService.VIRTUAL_DISPLAY_HEIGHT
+
+        val displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val display = displayManager.getDisplay(displayId)
+        val size = Point()
+        if (display != null) {
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+        }
+        val width = if (size.x > 0) size.x else virtualWidth
+        val height = if (size.y > 0) size.y else virtualHeight
+
+        if (displayId != Display.DEFAULT_DISPLAY &&
+            width == virtualWidth &&
+            height == virtualHeight
+        ) {
+            return rawX.coerceIn(0f, (width - 1).toFloat()) to
+                rawY.coerceIn(0f, (height - 1).toFloat())
+        }
+
+        val normX = (rawX / virtualWidth.toFloat()).coerceIn(0f, 1f)
+        val normY = (rawY / virtualHeight.toFloat()).coerceIn(0f, 1f)
+        return (normX * (width - 1)) to (normY * (height - 1))
+    }
+
     private fun dispatchTouch(action: String, slotIndex: Int, rawX: Float, rawY: Float) {
-        val maxX = (TabletModeService.VIRTUAL_DISPLAY_WIDTH - 1).toFloat()
-        val maxY = (TabletModeService.VIRTUAL_DISPLAY_HEIGHT - 1).toFloat()
-        val x = rawX.coerceIn(0f, maxX)
-        val y = rawY.coerceIn(0f, maxY)
+        val displayId = targetDisplayId()
+        val (x, y) = mapCoordinates(rawX, rawY, displayId)
 
         when (action) {
             "DOWN" -> downSlot(slotIndex, x, y)
@@ -376,8 +462,7 @@ class RemoteTouchService : AccessibilityService() {
             builder.addStroke(stroke)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val displayId = TabletModeService.virtualDisplayId
-            builder.setDisplayId(if (displayId > 0) displayId else Display.DEFAULT_DISPLAY)
+            builder.setDisplayId(targetDisplayId())
         }
 
         gestureSequence++
@@ -396,7 +481,7 @@ class RemoteTouchService : AccessibilityService() {
 
         val dispatched = dispatchGesture(builder.build(), callback, null)
         if (!dispatched) {
-            Log.w(TAG, "dispatchGesture retornou false")
+            Log.w(TAG, "dispatchGesture retornou false (display=${targetDisplayId()})")
         }
         return dispatched
     }

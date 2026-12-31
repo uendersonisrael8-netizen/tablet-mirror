@@ -48,4 +48,8 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    // 6.2 exige compileSdk 37; 6.1 funciona com compileSdk 34 e cobre Android 9–16.
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
 }

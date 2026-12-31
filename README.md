@@ -4,7 +4,7 @@ Espelhamento de jogos em modo tablet entre um celular Android (Host) e um iPad 1
 
 ## Estrutura
 
-- `android-host/`: app Android (Kotlin) que cria o VirtualDisplay 1024x768 @ 160 dpi, transmite JPEG por TCP na porta 8080 e injeta os toques recebidos via `AccessibilityService`.
+- `android-host/`: app Android (Kotlin) que cria o VirtualDisplay 1024x768 @ 160 dpi, transmite JPEG por TCP na porta 8080 e injeta os toques recebidos. Com o Shizuku ativo, o Roblox é lançado diretamente no VirtualDisplay (`IActivityTaskManager` + `setLaunchDisplayId`) e os toques multitouch são injetados no display virtual via `InputManager`; sem o Shizuku, o app usa o `AccessibilityService` e o espelhamento ajustado como fallback.
 - `ios-client/`: app nativo iOS 7 (Objective-C, ARMv7) que exibe o vídeo e envia os toques multi-toque por slots.
 - `.github/workflows/build.yml`: compila o APK e o IPA e publica ambos na aba **Releases**.
 
@@ -39,6 +39,7 @@ Cada push na branch `main` (ou execução manual do workflow) gera uma release `
 
 ## Observações de uso
 
-- No Android, ative o serviço de Acessibilidade "Controle remoto de toques" e inicie o modo tablet.
+- No Android, inicie o modo tablet. Para o modo tablet real (Roblox no VirtualDisplay 1024x768 @ 160 dpi e toque direto no display virtual), instale e inicie o **Shizuku** (via root ou depuração sem fio) e conceda a permissão pelo botão **Conceder permissão do Shizuku** / **Verificar Shizuku**.
+- O serviço de Acessibilidade "Controle remoto de toques" é opcional: funciona como fallback de injeção de toque e permite verificar em qual display a janela do Roblox abriu; sem o Shizuku, o app usa o espelhamento ajustado para 1024x768.
 - O iPad e o celular precisam estar na mesma rede Wi-Fi; o IP e a porta aparecem na tela do app Android.
-- O Roblox roda no display padrão do celular; o VirtualDisplay apenas espelha a tela. Para o Roblox exibir a interface de tablet é necessário privilégio (root/Shizuku/ADB) para alterar as métricas do display, conforme documentado no código do `TabletModeService`.
+- Para Android 8/9 (API 26–28), `MotionEvent` não possui `displayId`; nesses casos a injeção no display virtual cai no fallback por Acessibilidade.

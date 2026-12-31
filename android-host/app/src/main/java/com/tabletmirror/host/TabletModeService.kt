@@ -11,7 +11,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -24,6 +28,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import android.view.Display
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
@@ -46,6 +51,7 @@ class TabletModeService : Service() {
 
         const val ACTION_START = "com.tabletmirror.host.action.START"
         const val ACTION_STOP = "com.tabletmirror.host.action.STOP"
+        const val ACTION_MIRROR_FALLBACK = "com.tabletmirror.host.action.MIRROR_FALLBACK"
         const val ACTION_STATE_CHANGED = "com.tabletmirror.host.action.STATE_CHANGED"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
@@ -73,6 +79,16 @@ class TabletModeService : Service() {
             internal set
 
         /**
+         * True quando o VirtualDisplay está espelhando a tela principal (fallback
+         * usado quando o sistema não deixa lançar o Roblox no display virtual).
+         * Nesse modo o frame é recortado/redimensionado para preencher 1024x768
+         * e os toques são mapeados para o display padrão.
+         */
+        @Volatile
+        var isMirroringMainDisplay: Boolean = false
+            internal set
+
+        /**
          * Callback opcional chamado a cada frame capturado, já convertido em JPEG.
          * Será usado pela transmissão de rede nas próximas etapas.
          */
@@ -97,6 +113,48 @@ class TabletModeService : Service() {
             Intent(context, TabletModeService::class.java).apply {
                 action = ACTION_STOP
             }
+
+        @Volatile
+        private var serviceInstance: TabletModeService? = null
+
+        /** Pede ao serviço que recrie o VirtualDisplay espelhando a tela principal. */
+        fun requestMirrorFallback(context: Context) {
+            val service = serviceInstance
+            if (service == null) {
+                Log.w(TAG, "Fallback de espelhamento ignorado: serviço não está ativo")
+                return
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (isRunning && !isMirroringMainDisplay) {
+                    service.switchToMirrorDisplay()
+                }
+            }
+        }
+
+        /**
+         * Garante que o VirtualDisplay está em modo OWN_CONTENT_ONLY (conteúdo
+         * próprio, necessário para lançar o Roblox via Shizuku) e entrega o
+         * displayId atual em [onReady] (0 se o serviço não estiver ativo ou a
+         * troca tiver falhado).
+         */
+        fun requestOwnDisplay(onReady: (Int) -> Unit) {
+            val service = serviceInstance
+            if (service == null || !isRunning) {
+                onReady(0)
+                return
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (!isRunning) {
+                    onReady(0)
+                    return@post
+                }
+                if (isMirroringMainDisplay) {
+                    service.switchToOwnDisplay()
+                }
+                val displayId = if (isRunning && !isMirroringMainDisplay) virtualDisplayId else 0
+                onReady(displayId)
+            }
+        }
     }
 
     private var mediaProjection: MediaProjection? = null
@@ -116,11 +174,19 @@ class TabletModeService : Service() {
 
     private val imageListener = ImageReader.OnImageAvailableListener { reader ->
         val image = reader.acquireLatestImage() ?: return@OnImageAvailableListener
-        var bitmap: Bitmap? = null
+        var rawBitmap: Bitmap? = null
+        var outputBitmap: Bitmap? = null
         try {
-            bitmap = imageToBitmap(image)
+            rawBitmap = imageToBitmap(image)
+            // No modo de espelhamento da tela principal, recorta as bordas pretas
+            // e redimensiona o conteúdo para preencher 1024x768 por completo.
+            outputBitmap = if (isMirroringMainDisplay) {
+                fitMirrorFrameToTablet(rawBitmap)
+            } else {
+                rawBitmap
+            }
             val out = ByteArrayOutputStream(64 * 1024)
-            if (bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) {
+            if (outputBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) {
                 val jpeg = out.toByteArray()
                 latestJpeg.set(jpeg)
                 frameListener?.invoke(jpeg)
@@ -128,13 +194,17 @@ class TabletModeService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "Falha ao converter frame para JPEG", e)
         } finally {
-            bitmap?.recycle()
+            if (outputBitmap != null && outputBitmap !== rawBitmap) {
+                outputBitmap.recycle()
+            }
+            rawBitmap?.recycle()
             image.close()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        serviceInstance = this
         createNotificationChannel()
         acquireWakeLock()
     }
@@ -147,6 +217,12 @@ class TabletModeService : Service() {
         when (intent.action) {
             ACTION_STOP -> {
                 stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_MIRROR_FALLBACK -> {
+                if (isRunning && !isMirroringMainDisplay) {
+                    switchToMirrorDisplay()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -184,6 +260,9 @@ class TabletModeService : Service() {
 
     override fun onDestroy() {
         cleanup()
+        if (serviceInstance === this) {
+            serviceInstance = null
+        }
         super.onDestroy()
     }
 
@@ -216,12 +295,12 @@ class TabletModeService : Service() {
             imageReader = reader
             reader.setOnImageAvailableListener(imageListener, handler)
 
-            // AUTO_MIRROR espelha a tela padrão do celular (onde o jogo roda de fato).
-            // PUBLIC é necessário para que o AccessibilityService receba um
-            // MotionEventInjector para este display e consiga injetar os gestos
-            // (displays privados têm os gestos cancelados pelo Android).
+            // OWN_CONTENT_ONLY + PUBLIC: o VirtualDisplay tem conteúdo próprio
+            // (Roblox lançado nele via ActivityOptions.setLaunchDisplayId) em vez de
+            // espelhar a tela estreita do celular. PUBLIC é necessário para que o
+            // AccessibilityService injete gestos neste display.
             val displayFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
             val display = projection.createVirtualDisplay(
                 VIRTUAL_DISPLAY_NAME,
                 width,
@@ -232,8 +311,12 @@ class TabletModeService : Service() {
                 null,
                 handler
             )
+            if (display == null) {
+                throw IllegalStateException("createVirtualDisplay retornou null")
+            }
             virtualDisplay = display
-            virtualDisplayId = display?.display?.displayId ?: 0
+            virtualDisplayId = display.display?.displayId ?: 0
+            isMirroringMainDisplay = false
 
             // O servidor TCP (vídeo JPEG + comandos de toque) sobe junto com o VirtualDisplay.
             // O bind roda em thread própria dentro de MirrorTcpServer.start(), nunca na main thread.
@@ -242,19 +325,156 @@ class TabletModeService : Service() {
             isRunning = true
             broadcastState()
             val virtualSwDp = minOf(width, height) * 160 / VIRTUAL_DISPLAY_DPI
-            val defaultSwDp = resources.configuration.smallestScreenWidthDp
             Log.i(
                 TAG,
                 "VirtualDisplay ${width}x${height} @ ${VIRTUAL_DISPLAY_DPI}dpi criado " +
-                    "(displayId=$virtualDisplayId, sw=${virtualSwDp}dp, tablet=${virtualSwDp >= 600}). " +
-                    "O jogo roda na tela padrão (sw=${defaultSwDp}dp, tablet=${defaultSwDp >= 600}); " +
-                    "o VirtualDisplay apenas espelha essa tela."
+                    "(displayId=$virtualDisplayId, sw=${virtualSwDp}dp, tablet=${virtualSwDp >= 600}, " +
+                    "flags=PUBLIC|OWN_CONTENT_ONLY)."
             )
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao iniciar o VirtualDisplay", e)
             cleanup()
             stopSelf()
         }
+    }
+
+    /**
+     * Recria o VirtualDisplay com AUTO_MIRROR para o fallback em que o Roblox
+     * acaba abrindo na tela principal (ex.: Android stock bloqueando o launch em
+     * display virtual). O frame passa a ser recortado/redimensionado no
+     * imageListener e os toques são mapeados para o display padrão.
+     */
+    private fun switchToMirrorDisplay() {
+        val projection = mediaProjection ?: return
+        val reader = imageReader ?: return
+        val handler = captureHandler ?: return
+        try {
+            // Solta os dedos no display antigo antes de destruí-lo.
+            ShizukuInputInjector.releaseAllBlocking()
+            RemoteTouchService.instance?.releaseAllTouches()
+            virtualDisplay?.release()
+            virtualDisplay = null
+
+            val display = projection.createVirtualDisplay(
+                "$VIRTUAL_DISPLAY_NAME-Mirror",
+                VIRTUAL_DISPLAY_WIDTH,
+                VIRTUAL_DISPLAY_HEIGHT,
+                VIRTUAL_DISPLAY_DPI,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+            if (display == null) {
+                Log.e(TAG, "Fallback de espelhamento retornou VirtualDisplay null")
+                return
+            }
+            virtualDisplay = display
+            virtualDisplayId = display.display?.displayId ?: 0
+            isMirroringMainDisplay = true
+            broadcastState()
+            Log.i(
+                TAG,
+                "VirtualDisplay alternado para espelhamento da tela principal " +
+                    "(displayId=$virtualDisplayId); frames serão ajustados para 1024x768."
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Falha ao alternar para espelhamento da tela principal", e)
+        }
+    }
+
+    /**
+     * Recria o VirtualDisplay com PUBLIC | OWN_CONTENT_ONLY, necessário para
+     * lançar o Roblox diretamente nele via Shizuku (ActivityOptions
+     * setLaunchDisplayId). Sai do fallback de espelhamento quando ativo.
+     */
+    private fun switchToOwnDisplay() {
+        val projection = mediaProjection ?: return
+        val reader = imageReader ?: return
+        val handler = captureHandler ?: return
+        try {
+            ShizukuInputInjector.releaseAllBlocking()
+            RemoteTouchService.instance?.releaseAllTouches()
+            virtualDisplay?.release()
+            virtualDisplay = null
+
+            val display = projection.createVirtualDisplay(
+                VIRTUAL_DISPLAY_NAME,
+                VIRTUAL_DISPLAY_WIDTH,
+                VIRTUAL_DISPLAY_HEIGHT,
+                VIRTUAL_DISPLAY_DPI,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                reader.surface,
+                null,
+                handler
+            )
+            if (display == null) {
+                Log.e(
+                    TAG,
+                    "Retorno ao modo OWN_CONTENT_ONLY retornou VirtualDisplay null; " +
+                        "restaurando espelhamento"
+                )
+                switchToMirrorDisplay()
+                return
+            }
+            virtualDisplay = display
+            virtualDisplayId = display.display?.displayId ?: 0
+            isMirroringMainDisplay = false
+            broadcastState()
+            Log.i(
+                TAG,
+                "VirtualDisplay alternado para OWN_CONTENT_ONLY (displayId=$virtualDisplayId)."
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Falha ao alternar para OWN_CONTENT_ONLY", e)
+        }
+    }
+
+    /**
+     * No modo de espelhamento da tela principal, o conteúdo é centralizado com
+     * letterbox dentro do frame 1024x768. Calcula o retângulo real da tela do
+     * celular e o estica para preencher todo o frame, eliminando as bordas pretas.
+     */
+    private fun fitMirrorFrameToTablet(source: Bitmap): Bitmap {
+        val displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val defaultDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+        val displaySize = Point()
+        if (defaultDisplay != null) {
+            @Suppress("DEPRECATION")
+            defaultDisplay.getRealSize(displaySize)
+        }
+        val displayW = if (displaySize.x > 0) displaySize.x.toFloat() else source.width.toFloat()
+        val displayH = if (displaySize.y > 0) displaySize.y.toFloat() else source.height.toFloat()
+
+        val srcW = source.width.toFloat()
+        val srcH = source.height.toFloat()
+        val scale = minOf(srcW / displayW, srcH / displayH)
+        val contentW = displayW * scale
+        val contentH = displayH * scale
+        val left = (srcW - contentW) / 2f
+        val top = (srcH - contentH) / 2f
+
+        // Se o conteúdo já ocupa o frame inteiro, não há bordas para remover.
+        if (contentW >= srcW - 1f && contentH >= srcH - 1f) return source
+
+        val result = Bitmap.createBitmap(
+            VIRTUAL_DISPLAY_WIDTH,
+            VIRTUAL_DISPLAY_HEIGHT,
+            Bitmap.Config.ARGB_8888
+        )
+        val canvas = Canvas(result)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val srcRect = Rect(
+            left.toInt(),
+            top.toInt(),
+            (left + contentW).toInt(),
+            (top + contentH).toInt()
+        )
+        val dstRect = Rect(0, 0, result.width, result.height)
+        canvas.drawBitmap(source, srcRect, dstRect, paint)
+        return result
     }
 
     @SuppressLint("WakelockTimeout")
@@ -270,9 +490,14 @@ class TabletModeService : Service() {
     private fun cleanup() {
         val wasRunning = isRunning
         isRunning = false
+        isMirroringMainDisplay = false
 
         tcpServer?.stop()
         tcpServer = null
+
+        // Solta os dedos remotos (Shizuku e fallback) antes de destruir o display.
+        ShizukuInputInjector.releaseAllBlocking()
+        RemoteTouchService.instance?.releaseAllTouches()
 
         virtualDisplay?.release()
         virtualDisplay = null
