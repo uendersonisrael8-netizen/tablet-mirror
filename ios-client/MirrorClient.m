@@ -340,7 +340,7 @@ static const uint32_t kMaxFrameSize = 4u * 1024u * 1024u;
         return;
     }
 
-    // Envia toques em fila de alta prioridade para não bloquear a thread principal (60 FPS).
+    // Envia toques em fila de alta prioridade para não bloquear a thread principal (45 FPS).
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
         @synchronized(self) {
             if (!_connected || _socketFD < 0) {

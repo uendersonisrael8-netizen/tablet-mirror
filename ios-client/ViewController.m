@@ -27,6 +27,10 @@ static const char * const kUsbTetheringSubnets[] = {
 
 static const size_t kUsbTetheringSubnetCount = 6;
 
+// Configuração de 45 FPS para o cliente iOS (otimizado para iPad 1 / A4 / 256 MB).
+static const CGFloat kTargetFPS = 45.0f;
+static const CFTimeInterval kFrameInterval = 1.0 / 45.0;
+
 @interface ViewController () <MirrorClientDelegate, VideoViewDelegate, UITextFieldDelegate>
 @end
 

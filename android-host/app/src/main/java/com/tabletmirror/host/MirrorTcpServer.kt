@@ -46,7 +46,7 @@ class MirrorTcpServer(
         const val FALLBACK_PORT = 8888
         const val BIND_ADDRESS = "0.0.0.0"
 
-        private const val TARGET_FPS = 60
+        private const val TARGET_FPS = 45
         private const val FRAME_INTERVAL_NANOS = 1_000_000_000L / TARGET_FPS
         private const val IDLE_POLL_MS = 2L
 

@@ -8,18 +8,26 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
-/// Resolução lógica do VirtualDisplay do Android (1024x768).
-static const CGFloat kVirtualWidth = 1024.0f;
-static const CGFloat kVirtualHeight = 768.0f;
+/// Resolução lógica do VirtualDisplay do Android (800x600 - otimizado para iPad 1 / 45 FPS).
+static const CGFloat kVirtualWidth = 800.0f;
+static const CGFloat kVirtualHeight = 600.0f;
 
 /// Slots fixos de dedo (0 a 4), o mesmo limite do RemoteTouchService.
 static const NSUInteger kMaxTouchSlots = 5;
+
+// Configuração de 45 FPS para renderização (otimizado para iPad 1 / A4 / 256 MB).
+static const CFTimeInterval kFrameInterval = 1.0 / 45.0;
 
 @implementation VideoView {
     // Cada posição guarda o UITouch * ativo naquele slot ou [NSNull null].
     // Slots nunca são compactados: o dedo 0 continua no slot 0 mesmo quando
     // outros dedos descem ou sobem.
     NSMutableArray *_slotTouches;
+
+    // Contador de FPS discreto no canto da tela.
+    NSUInteger _frameCount;
+    CFTimeInterval _lastFpsTime;
+    CATextLayer *_fpsLayer;
 }
 
 - (id)initWithFrame:(CGRect)frame {
@@ -30,10 +38,21 @@ static const NSUInteger kMaxTouchSlots = 5;
             [_slotTouches addObject:[NSNull null]];
         }
 
+        _frameCount = 0;
+        _lastFpsTime = CACurrentMediaTime();
+
+        // Layer discreto de FPS no canto superior direito.
+        _fpsLayer = [CATextLayer layer];
+        _fpsLayer.fontSize = 10.0f;
+        _fpsLayer.foregroundColor = [UIColor colorWithWhite:0.7f alpha:0.8f].CGColor;
+        _fpsLayer.alignmentMode = kCAAlignmentRight;
+        _fpsLayer.contentsScale = [UIScreen mainScreen].scale;
+        _fpsLayer.hidden = YES; // Oculto por padrão, aparece após 1s
+        [self.layer addSublayer:_fpsLayer];
+
         self.backgroundColor = [UIColor blackColor];
         self.opaque = YES;
         self.userInteractionEnabled = YES;
-        // Vários dedos simultâneos sem espera pelo reconhecimento de gestos.
         self.multipleTouchEnabled = YES;
         self.exclusiveTouch = NO;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth |
@@ -55,6 +74,26 @@ static const NSUInteger kMaxTouchSlots = 5;
     if (image == nil) {
         return;
     }
+
+    // Atualiza contador de FPS discreto.
+    CFTimeInterval now = CACurrentMediaTime();
+    _frameCount++;
+    CFTimeInterval elapsed = now - _lastFpsTime;
+    if (elapsed >= 1.0) {
+        CGFloat fps = _frameCount / elapsed;
+        _fpsLayer.string = [NSString stringWithFormat:@"%.0f FPS", fps];
+        _fpsLayer.hidden = NO;
+        _frameCount = 0;
+        _lastFpsTime = now;
+
+        // Atualiza posição do contador de FPS no canto superior direito.
+        CGSize layerSize = _fpsLayer.bounds.size;
+        if (layerSize.width == 0 || layerSize.height == 0) {
+            [_fpsLayer setFrame:CGRectMake(self.bounds.size.width - 60.0f, 4.0f, 56.0f, 14.0f)];
+        }
+    }
+
+    // Renderiza o frame imediatamente sem animações (zero-buffer).
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.layer.contents = (__bridge id)image.CGImage;
@@ -75,6 +114,14 @@ static const NSUInteger kMaxTouchSlots = 5;
         // Não envia UP: a conexão já está sendo encerrada ao esconder o vídeo
         // (o servidor Android solta os dedos quando o socket fecha).
         [self clearTouchSlots];
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    // Mantém o contador de FPS no canto superior direito.
+    if (_fpsLayer) {
+        _fpsLayer.frame = CGRectMake(self.bounds.size.width - 60.0f, 4.0f, 56.0f, 14.0f);
     }
 }
 

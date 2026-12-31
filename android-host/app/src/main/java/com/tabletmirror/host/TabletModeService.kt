@@ -66,18 +66,18 @@ class TabletModeService : Service() {
         const val EXTRA_RUNNING = "extra_running"
 
         const val VIRTUAL_DISPLAY_NAME = "TabletModeVirtualDisplay"
-        const val VIRTUAL_DISPLAY_WIDTH = 1024
-        const val VIRTUAL_DISPLAY_HEIGHT = 768
+        const val VIRTUAL_DISPLAY_WIDTH = 800
+        const val VIRTUAL_DISPLAY_HEIGHT = 600
         const val VIRTUAL_DISPLAY_DPI = 160
 
-        /** Configurações de 60 FPS para o encoder de vídeo. */
-        const val TARGET_FPS = 60
+        /** Configurações de 45 FPS para o encoder de vídeo (otimizado para iPad 1 / A4 / 256 MB). */
+        const val TARGET_FPS = 45
         const val FRAME_INTERVAL_NANOS = 1_000_000_000L / TARGET_FPS
 
-        // Configurações de bitrate dinâmico (6-10 Mbps) para USB tethering.
-        const val BITRATE_MIN_BPS = 6_000_000
-        const val BITRATE_MAX_BPS = 10_000_000
-        const val BITRATE_DEFAULT_BPS = 8_000_000
+        // Configurações de bitrate fixo 4 Mbps para USB tethering (otimizado para iPad 1 / 256 MB).
+        const val BITRATE_MIN_BPS = 4_000_000
+        const val BITRATE_MAX_BPS = 4_000_000
+        const val BITRATE_DEFAULT_BPS = 4_000_000
 
         // Configurações do MediaCodec H.264 Baseline @ Level 3.1 (compatível iOS 7 / iPad 1).
         const val MIME_TYPE_VIDEO = "video/avc"
@@ -406,7 +406,7 @@ class TabletModeService : Service() {
             virtualDisplayId = display.display?.displayId ?: 0
             isMirroringMainDisplay = false
 
-            // Inicializa MediaCodec H.264 Baseline @ Level 3.1 para 60 FPS hardware encoding.
+            // Inicializa MediaCodec H.264 Baseline @ Level 3.1 para 45 FPS hardware encoding.
             // Perfil Baseline @ Level 3.1 garante compatibilidade com iOS 7 / iPad 1.
             try {
                 mediaCodec = MediaCodec.createEncoderByType(MIME_TYPE_VIDEO)
