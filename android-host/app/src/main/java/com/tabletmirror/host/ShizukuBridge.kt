@@ -44,10 +44,14 @@ object ShizukuBridge {
 
     // Override de display (wm size / wm density) para forçar a proporção 4:3 de
     // tablet. Executado via IWindowManager (privilégio WRITE_SECURE_SETTINGS do
-    // shell/root do Shizuku).
-    private const val TABLET_DISPLAY_WIDTH = 768
-    private const val TABLET_DISPLAY_HEIGHT = 1024
-    private const val TABLET_DISPLAY_DPI = 160
+    // shell/root do Shizuku). A resolução 1200x1600 (4:3 em paisagem) com densidade
+    // 320 resulta em ~600dp de smallest width — reconhecido como tablet — sem o
+    // alerta de tamanho incompatível / pop-ups gigantes que a densidade baixa (160)
+    // disparava em jogos como o Roblox. Ajuste estes valores se um jogo específico
+    // exigir outra densidade (ex.: 280).
+    private const val TABLET_DISPLAY_WIDTH = 1200
+    private const val TABLET_DISPLAY_HEIGHT = 1600
+    private const val TABLET_DISPLAY_DPI = 320
     /** UserHandle.USER_CURRENT (constante não pública nos stubs; valor oficial). */
     private const val USER_CURRENT = -1
 
@@ -313,9 +317,10 @@ object ShizukuBridge {
     // ---------------------------------------------------------------------
 
     /**
-     * Aplica `wm size 768x1024` + `wm density 160` no display padrão via Shizuku,
+     * Aplica `wm size 1200x1600` + `wm density 320` no display padrão via Shizuku,
      * fazendo a tela física (e o que o MediaProjection espelha) ter a proporção
-     * 4:3 de tablet. Requer o Shizuku pronto (shell/root tem WRITE_SECURE_SETTINGS).
+     * 4:3 de tablet (~600dp, reconhecido como tablet sem alerta de tamanho
+     * incompatível). Requer o Shizuku pronto (shell/root tem WRITE_SECURE_SETTINGS).
      *
      * Retorna true quando size e density foram aplicados com sucesso.
      */

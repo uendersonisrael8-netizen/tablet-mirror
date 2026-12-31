@@ -21,8 +21,11 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
+        <!-- configChanges evita que a Activity seja recriada (e a transmissão cair)
+             quando o override de wm size / wm density muda a configuração da tela. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>

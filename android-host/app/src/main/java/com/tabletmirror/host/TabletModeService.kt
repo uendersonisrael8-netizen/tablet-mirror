@@ -166,7 +166,7 @@ class TabletModeService : Service() {
     private var tcpServer: MirrorTcpServer? = null
 
     /**
-     * Aplica o override de display (wm size 768x1024 + wm density 160) via Shizuku
+     * Aplica o override de display (wm size 1200x1600 + wm density 320) via Shizuku
      * assim que o Shizuku ficar pronto enquanto o Modo Tablet estiver ativo (ex.: o
      * usuário concede a permissão depois de iniciar o modo).
      */
@@ -297,9 +297,11 @@ class TabletModeService : Service() {
             projection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
 
             // Força a proporção 4:3 de tablet no display padrão via Shizuku (wm size
-            // 768x1024 + wm density 160) para que o que o MediaProjection espelha não
-            // tenha a proporção estreita da tela física. Se o Shizuku ainda não estiver
-            // pronto, o listener shizukuStateListener aplica quando a permissão vier.
+            // 1200x1600 + wm density 320) para que o que o MediaProjection espelha não
+            // tenha a proporção estreita da tela física. Aplicado ANTES de criar o
+            // VirtualDisplay e iniciar a captura, para a transmissão não cair ao ativar.
+            // Se o Shizuku ainda não estiver pronto, o listener shizukuStateListener
+            // aplica quando a permissão vier.
             if (ShizukuBridge.isReady) {
                 ShizukuBridge.applyTabletDisplayOverride()
             } else {
