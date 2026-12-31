@@ -33,6 +33,7 @@ import android.os.PowerManager
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
