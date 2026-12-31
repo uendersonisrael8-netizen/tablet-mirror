@@ -1,0 +1,26 @@
+# Android / Gradle
+android-host/.gradle/
+android-host/build/
+android-host/app/build/
+android-host/local.properties
+android-host/captures/
+android-host/.cxx/
+*.iml
+.idea/
+
+# Gradle Wrapper (mantido no repositório)
+!android-host/gradlew
+!android-host/gradlew.bat
+!android-host/gradle/wrapper/gradle-wrapper.jar
+!android-host/gradle/wrapper/gradle-wrapper.properties
+
+# iOS / Theos
+ios-client/.theos/
+ios-client/packages/
+ios-client/*.ipa
+ios-client/*.deb
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+*.swp

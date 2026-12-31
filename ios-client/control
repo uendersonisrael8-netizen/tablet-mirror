@@ -1,0 +1,8 @@
+Package: com.tabletmirror.client
+Name: Tablet Mirror Client
+Version: 1.0
+Architecture: iphoneos-arm
+Description: Cliente iPad 1 (iOS 7) para espelhamento de jogos em modo tablet.
+Maintainer: TabletMirror
+Author: TabletMirror
+Section: Applications

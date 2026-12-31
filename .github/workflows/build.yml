@@ -1,0 +1,137 @@
+name: Build APK & IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: android-host/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build debug APK
+        working-directory: android-host
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p dist
+          cp android-host/app/build/outputs/apk/debug/app-debug.apk dist/TabletMirrorHost-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TabletMirrorHost-debug-apk
+          path: dist/TabletMirrorHost-debug.apk
+          if-no-files-found: error
+
+  build-ios:
+    name: Build iOS 7 ARMv7 IPA
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang make perl pkg-config rsync fakeroot dpkg-dev \
+            libplist-dev libssl-dev libplist-utils zip unzip wget ca-certificates git
+
+      - name: Install Theos
+        run: |
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Build and install ldid
+        run: |
+          git clone --depth=1 https://github.com/sbingner/ldid.git /tmp/ldid
+          cd /tmp/ldid
+          make -j"$(nproc)" LDID_VERSION="2.6.0" LDFLAGS="-lplist-2.0 -lcrypto"
+          sudo install -m 0755 ldid /usr/local/bin/ldid
+          ldid -v || true
+
+      - name: Install iOS toolchain (clang + ld64)
+        run: |
+          ARCH=$(uname -m)
+          mkdir -p "$THEOS/toolchain"
+          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-$ARCH.tar.xz" \
+            | tar -xJ -C "$THEOS/toolchain/"
+          ls -la "$THEOS/toolchain"
+
+      - name: Install iOS 7.1 SDK
+        run: |
+          git clone --depth=1 https://github.com/guoch/iPhoneOS7.1.sdk.git /tmp/ios7sdk
+          rm -rf /tmp/ios7sdk/.git
+          mkdir -p "$THEOS/sdks"
+          rm -rf "$THEOS/sdks/iPhoneOS7.1.sdk"
+          cp -R /tmp/ios7sdk "$THEOS/sdks/iPhoneOS7.1.sdk"
+          test -f "$THEOS/sdks/iPhoneOS7.1.sdk/SDKSettings.plist"
+
+      - name: Build and package IPA
+        working-directory: ios-client
+        run: make ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MirrorClient-iOS7-ipa
+          path: ios-client/MirrorClient-iOS7.ipa
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [ build-android, build-ios ]
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release and attach APK + IPA
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Tablet Mirror v1.0.${{ github.run_number }}
+          body: |
+            Build automático do Tablet Mirror.
+
+            - **TabletMirrorHost-debug.apk**: app Host Android (instalar no celular).
+            - **MirrorClient-iOS7.ipa**: app Cliente para iPad 1 / iOS 7.1.2 ARMv7 (instalar via AppSync Unified).
+
+            Commit: ${{ github.sha }}
+          files: |
+            dist/TabletMirrorHost-debug.apk
+            dist/MirrorClient-iOS7.ipa
+          fail_on_unmatched_files: true
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
