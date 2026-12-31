@@ -474,8 +474,10 @@ class TabletModeService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao iniciar o VirtualDisplay", e)
-            cleanup()
-            stopSelf()
+            // Não chama stopSelf() aqui para não travar o serviço;
+            // apenas limpa recursos parciais e deixa o estado ser reportado via broadcast.
+            cleanupPartial()
+            broadcastState()
         }
     }
 
@@ -772,6 +774,50 @@ class TabletModeService : Service() {
             broadcastState()
         }
         Log.i(TAG, "Recursos do modo tablet liberados")
+    }
+
+    /** Limpa apenas recursos de captura (ImageReader, MediaCodec) sem parar o serviço,
+     *  usado quando startProjection falha mas o serviço deve continuar vivo para
+     *  reportar o erro via broadcast. */
+    private fun cleanupPartial() {
+        isRunning = false
+        isMirroringMainDisplay = false
+
+        imageReader?.setOnImageAvailableListener(null, null)
+        imageReader?.close()
+        imageReader = null
+
+        virtualDisplay?.release()
+        virtualDisplay = null
+        virtualDisplayId = 0
+
+        mediaCodecHandler?.removeCallbacksAndMessages(null)
+        mediaCodec?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {}
+            try {
+                it.release()
+            } catch (_: Exception) {}
+        }
+        mediaCodec = null
+        mediaCodecHandler = null
+        mediaCodecThread?.quitSafely()
+        mediaCodecThread = null
+        codecOutputBufferInfo = null
+
+        mediaProjection?.let { projection ->
+            projection.unregisterCallback(projectionCallback)
+            projection.stop()
+        }
+        mediaProjection = null
+
+        captureThread?.quitSafely()
+        captureThread = null
+        captureHandler = null
+
+        latestJpeg.set(null)
+        Log.i(TAG, "Recursos de captura liberados (limpeza parcial)")
     }
 
     private fun createNotificationChannel() {

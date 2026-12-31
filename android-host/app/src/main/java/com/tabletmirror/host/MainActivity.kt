@@ -20,6 +20,7 @@ import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -146,36 +147,50 @@ class MainActivity : Activity() {
     }
 
     private fun requestStart() {
-        if (TabletModeService.isRunning || startRequestInFlight) return
+        try {
+            if (TabletModeService.isRunning || startRequestInFlight) return
 
-        permissionDenied = false
-        startRequestInFlight = true
-        updateUi()
+            permissionDenied = false
+            startRequestInFlight = true
+            updateUi()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                REQUEST_NOTIFICATION_PERMISSION
-            )
-            return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    REQUEST_NOTIFICATION_PERMISSION
+                )
+                return
+            }
+
+            launchCaptureConsent()
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao iniciar modo tablet: ${e.message}", e)
+            showErrorDialog("Erro ao iniciar modo tablet", e.message ?: e.toString())
+            startRequestInFlight = false
+            updateUi()
         }
-
-        launchCaptureConsent()
     }
 
     private fun launchCaptureConsent() {
-        val projectionManager =
-            getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        @Suppress("DEPRECATION")
-        startActivityForResult(
-            projectionManager.createScreenCaptureIntent(),
-            REQUEST_CAPTURE_CONSENT
-        )
+        try {
+            val projectionManager =
+                getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                projectionManager.createScreenCaptureIntent(),
+                REQUEST_CAPTURE_CONSENT
+            )
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao solicitar captura de tela: ${e.message}", e)
+            showErrorDialog("Erro ao solicitar captura de tela", e.message ?: e.toString())
+            startRequestInFlight = false
+            updateUi()
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -197,19 +212,30 @@ class MainActivity : Activity() {
         if (requestCode != REQUEST_CAPTURE_CONSENT) return
 
         startRequestInFlight = false
-        if (resultCode == RESULT_OK && data != null) {
-            ContextCompat.startForegroundService(
-                this,
-                TabletModeService.startIntent(this, resultCode, data)
-            )
-        } else {
+        try {
+            if (resultCode == RESULT_OK && data != null) {
+                ContextCompat.startForegroundService(
+                    this,
+                    TabletModeService.startIntent(this, resultCode, data)
+                )
+            } else {
+                permissionDenied = true
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao iniciar serviço de captura: ${e.message}", e)
+            showErrorDialog("Erro ao iniciar serviço de captura", e.message ?: e.toString())
             permissionDenied = true
         }
         updateUi()
     }
 
     private fun stopTabletMode() {
-        stopService(Intent(this, TabletModeService::class.java))
+        try {
+            stopService(Intent(this, TabletModeService::class.java))
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao parar modo tablet: ${e.message}", e)
+            showErrorDialog("Erro ao parar modo tablet", e.message ?: e.toString())
+        }
         updateUi()
     }
 
@@ -296,35 +322,40 @@ class MainActivity : Activity() {
     }
 
     private fun onShizukuButtonClick() {
-        ShizukuBridge.refreshState()
-        when (ShizukuBridge.state) {
-            ShizukuBridge.State.READY -> {
-                Toast.makeText(this, R.string.shizuku_ready_toast, Toast.LENGTH_SHORT).show()
-            }
-            ShizukuBridge.State.PERMISSION_REQUIRED -> {
-                if (ShizukuBridge.requestPermission()) {
-                    Toast.makeText(
-                        this,
-                        R.string.shizuku_permission_requested_toast,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    Toast.makeText(
-                        this,
-                        R.string.shizuku_request_failed_toast,
-                        Toast.LENGTH_LONG
-                    ).show()
+        try {
+            ShizukuBridge.refreshState()
+            when (ShizukuBridge.state) {
+                ShizukuBridge.State.READY -> {
+                    Toast.makeText(this, R.string.shizuku_ready_toast, Toast.LENGTH_SHORT).show()
                 }
-            }
-            ShizukuBridge.State.NOT_RUNNING -> {
-                Toast.makeText(this, R.string.shizuku_not_running_toast, Toast.LENGTH_LONG).show()
-                try {
-                    packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let {
-                        startActivity(it)
+                ShizukuBridge.State.PERMISSION_REQUIRED -> {
+                    if (ShizukuBridge.requestPermission()) {
+                        Toast.makeText(
+                            this,
+                            R.string.shizuku_permission_requested_toast,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            R.string.shizuku_request_failed_toast,
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
-                } catch (_: Exception) {
+                }
+                ShizukuBridge.State.NOT_RUNNING -> {
+                    Toast.makeText(this, R.string.shizuku_not_running_toast, Toast.LENGTH_LONG).show()
+                    try {
+                        packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let {
+                            startActivity(it)
+                        }
+                    } catch (_: Exception) {
+                    }
                 }
             }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro no botão Shizuku: ${e.message}", e)
+            showErrorDialog("Erro no Shizuku", e.message ?: e.toString())
         }
         updateUi()
     }
@@ -335,117 +366,133 @@ class MainActivity : Activity() {
      * caso contrário, tenta o launch comum e cai no espelhamento ajustado.
      */
     private fun openRobloxOnTabletDisplay() {
-        if (!TabletModeService.isRunning) {
-            Toast.makeText(this, R.string.tablet_mode_required, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        if (ShizukuBridge.isReady) {
-            launchRobloxViaShizuku()
-            return
-        }
-
-        if (ShizukuBridge.state == ShizukuBridge.State.PERMISSION_REQUIRED) {
-            pendingRobloxLaunchAfterPermission = true
-            if (ShizukuBridge.requestPermission()) {
-                Toast.makeText(
-                    this,
-                    R.string.shizuku_permission_requested_toast,
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
-                pendingRobloxLaunchAfterPermission = false
-                Toast.makeText(
-                    this,
-                    R.string.shizuku_request_failed_toast,
-                    Toast.LENGTH_LONG
-                ).show()
-                openRobloxFallback()
+        try {
+            if (!TabletModeService.isRunning) {
+                Toast.makeText(this, R.string.tablet_mode_required, Toast.LENGTH_SHORT).show()
+                return
             }
-            return
-        }
 
-        openRobloxFallback()
+            if (ShizukuBridge.isReady) {
+                launchRobloxViaShizuku()
+                return
+            }
+
+            if (ShizukuBridge.state == ShizukuBridge.State.PERMISSION_REQUIRED) {
+                pendingRobloxLaunchAfterPermission = true
+                if (ShizukuBridge.requestPermission()) {
+                    Toast.makeText(
+                        this,
+                        R.string.shizuku_permission_requested_toast,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    pendingRobloxLaunchAfterPermission = false
+                    Toast.makeText(
+                        this,
+                        R.string.shizuku_request_failed_toast,
+                        Toast.LENGTH_LONG
+                    ).show()
+                    openRobloxFallback()
+                }
+                return
+            }
+
+            openRobloxFallback()
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao abrir Roblox: ${e.message}", e)
+            showErrorDialog("Erro ao abrir Roblox", e.message ?: e.toString())
+        }
     }
 
     /** Lança o Roblox no display virtual usando o privilégio do Shizuku. */
     private fun launchRobloxViaShizuku() {
-        // Garante PUBLIC | OWN_CONTENT_ONLY (sai do espelhamento, se ativo) antes de lançar.
-        TabletModeService.requestOwnDisplay { displayId ->
-            if (displayId <= 0) {
-                Log.w(TAG, "Display virtual indisponível para o Shizuku; usando fallback")
-                openRobloxFallback()
-                return@requestOwnDisplay
-            }
-            Toast.makeText(this, R.string.roblox_launching_shizuku, Toast.LENGTH_SHORT).show()
-            Thread({
-                val error = ShizukuBridge.launchRobloxOnDisplay(applicationContext, displayId)
-                mainHandler.post {
-                    if (isFinishing || isDestroyed) return@post
-                    if (error == null) {
-                        scheduleRobloxDisplayCheck(displayId)
-                    } else {
-                        Log.w(TAG, "Shizuku falhou ao abrir Roblox: $error")
-                        Toast.makeText(
-                            this,
-                            getString(R.string.roblox_shizuku_failed_fallback, error),
-                            Toast.LENGTH_LONG
-                        ).show()
-                        openRobloxFallback()
-                    }
+        try {
+            // Garante PUBLIC | OWN_CONTENT_ONLY (sai do espelhamento, se ativo) antes de lançar.
+            TabletModeService.requestOwnDisplay { displayId ->
+                if (displayId <= 0) {
+                    Log.w(TAG, "Display virtual indisponível para o Shizuku; usando fallback")
+                    openRobloxFallback()
+                    return@requestOwnDisplay
                 }
-            }, "RobloxShizukuLaunch").start()
+                Toast.makeText(this, R.string.roblox_launching_shizuku, Toast.LENGTH_SHORT).show()
+                Thread({
+                    val error = ShizukuBridge.launchRobloxOnDisplay(applicationContext, displayId)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        if (error == null) {
+                            scheduleRobloxDisplayCheck(displayId)
+                        } else {
+                            Log.w(TAG, "Shizuku falhou ao abrir Roblox: $error")
+                            Toast.makeText(
+                                this,
+                                getString(R.string.roblox_shizuku_failed_fallback, error),
+                                Toast.LENGTH_LONG
+                            ).show()
+                            openRobloxFallback()
+                        }
+                    }
+                }, "RobloxShizukuLaunch").start()
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao lançar Roblox via Shizuku: ${e.message}", e)
+            showErrorDialog("Erro ao lançar Roblox", e.message ?: e.toString())
+            openRobloxFallback()
         }
     }
 
     /** Fallback: launch comum no display virtual ou espelhamento ajustado. */
     private fun openRobloxFallback() {
-        val launchIntent = packageManager.getLaunchIntentForPackage(ROBLOX_PACKAGE)
-        if (launchIntent == null) {
-            Toast.makeText(this, R.string.roblox_not_installed, Toast.LENGTH_LONG).show()
-            return
-        }
-        launchIntent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-        )
+        try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(ROBLOX_PACKAGE)
+            if (launchIntent == null) {
+                Toast.makeText(this, R.string.roblox_not_installed, Toast.LENGTH_LONG).show()
+                return
+            }
+            launchIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+            )
 
-        val displayId = TabletModeService.virtualDisplayId
-        if (TabletModeService.isMirroringMainDisplay || displayId <= 0) {
-            // Fallback: Roblox será exibido na tela principal espelhada/ajustada.
+            val displayId = TabletModeService.virtualDisplayId
+            if (TabletModeService.isMirroringMainDisplay || displayId <= 0) {
+                // Fallback: Roblox será exibido na tela principal espelhada/ajustada.
+                try {
+                    startActivity(launchIntent)
+                    Toast.makeText(this, R.string.roblox_launching, Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Falha ao abrir Roblox na tela padrão", e)
+                    Toast.makeText(
+                        this,
+                        getString(R.string.roblox_launch_failed, e.message ?: e.toString()),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                return
+            }
+
             try {
-                startActivity(launchIntent)
+                val options = ActivityOptions.makeBasic()
+                options.setLaunchDisplayId(displayId)
+                startActivity(launchIntent, options.toBundle())
                 Toast.makeText(this, R.string.roblox_launching, Toast.LENGTH_SHORT).show()
+                scheduleRobloxDisplayCheck(displayId)
             } catch (e: Exception) {
-                Log.w(TAG, "Falha ao abrir Roblox na tela padrão", e)
+                Log.w(TAG, "Falha ao abrir Roblox no display virtual $displayId", e)
                 Toast.makeText(
                     this,
                     getString(R.string.roblox_launch_failed, e.message ?: e.toString()),
                     Toast.LENGTH_LONG
                 ).show()
+                // Fallback: abre na tela padrão e pede ao serviço o espelhamento ajustado.
+                try {
+                    startActivity(launchIntent)
+                    TabletModeService.requestMirrorFallback(this)
+                } catch (e2: Exception) {
+                    Log.e(TAG, "Falha no fallback de abertura do Roblox", e2)
+                }
             }
-            return
-        }
-
-        try {
-            val options = ActivityOptions.makeBasic()
-            options.setLaunchDisplayId(displayId)
-            startActivity(launchIntent, options.toBundle())
-            Toast.makeText(this, R.string.roblox_launching, Toast.LENGTH_SHORT).show()
-            scheduleRobloxDisplayCheck(displayId)
-        } catch (e: Exception) {
-            Log.w(TAG, "Falha ao abrir Roblox no display virtual $displayId", e)
-            Toast.makeText(
-                this,
-                getString(R.string.roblox_launch_failed, e.message ?: e.toString()),
-                Toast.LENGTH_LONG
-            ).show()
-            // Fallback: abre na tela padrão e pede ao serviço o espelhamento ajustado.
-            try {
-                startActivity(launchIntent)
-                TabletModeService.requestMirrorFallback(this)
-            } catch (e2: Exception) {
-                Log.e(TAG, "Falha no fallback de abertura do Roblox", e2)
-            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao abrir Roblox: ${e.message}", e)
+            showErrorDialog("Erro ao abrir Roblox", e.message ?: e.toString())
         }
     }
 
@@ -455,42 +502,50 @@ class MainActivity : Activity() {
      * se não foi no display virtual, ativa o fallback de espelhamento ajustado.
      */
     private fun scheduleRobloxDisplayCheck(expectedDisplayId: Int) {
-        robloxDisplayCheck?.let { mainHandler.removeCallbacks(it) }
-        var attempts = 0
-        val check = object : Runnable {
-            override fun run() {
-                robloxDisplayCheck = null
-                val touchService = RemoteTouchService.instance
-                if (touchService == null) {
-                    Log.w(TAG, "Roblox display check ignorado: RemoteTouchService inativo")
-                    return
-                }
-                val actualDisplay = touchService.findDisplayForPackage(ROBLOX_PACKAGE)
-                if (actualDisplay != null) {
-                    if (actualDisplay != expectedDisplayId) {
-                        Log.w(
-                            TAG,
-                            "Roblox abriu no display $actualDisplay (esperado $expectedDisplayId); " +
-                                "ativando fallback de espelhamento"
-                        )
-                        Toast.makeText(
-                            this@MainActivity,
-                            R.string.roblox_launch_fallback,
-                            Toast.LENGTH_LONG
-                        ).show()
-                        TabletModeService.requestMirrorFallback(this@MainActivity)
+        try {
+            robloxDisplayCheck?.let { mainHandler.removeCallbacks(it) }
+            var attempts = 0
+            val check = object : Runnable {
+                override fun run() {
+                    robloxDisplayCheck = null
+                    try {
+                        val touchService = RemoteTouchService.instance
+                        if (touchService == null) {
+                            Log.w(TAG, "Roblox display check ignorado: RemoteTouchService inativo")
+                            return
+                        }
+                        val actualDisplay = touchService.findDisplayForPackage(ROBLOX_PACKAGE)
+                        if (actualDisplay != null) {
+                            if (actualDisplay != expectedDisplayId) {
+                                Log.w(
+                                    TAG,
+                                    "Roblox abriu no display $actualDisplay (esperado $expectedDisplayId); " +
+                                        "ativando fallback de espelhamento"
+                                )
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    R.string.roblox_launch_fallback,
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                TabletModeService.requestMirrorFallback(this@MainActivity)
+                            }
+                            return
+                        }
+                        attempts++
+                        if (attempts < ROBLOX_DISPLAY_CHECK_ATTEMPTS) {
+                            robloxDisplayCheck = this
+                            mainHandler.postDelayed(this, ROBLOX_DISPLAY_CHECK_INTERVAL_MS)
+                        }
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Erro no check de display do Roblox: ${e.message}", e)
                     }
-                    return
-                }
-                attempts++
-                if (attempts < ROBLOX_DISPLAY_CHECK_ATTEMPTS) {
-                    robloxDisplayCheck = this
-                    mainHandler.postDelayed(this, ROBLOX_DISPLAY_CHECK_INTERVAL_MS)
                 }
             }
+            robloxDisplayCheck = check
+            mainHandler.postDelayed(check, ROBLOX_DISPLAY_CHECK_INTERVAL_MS)
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao agendar check de display do Roblox: ${e.message}", e)
         }
-        robloxDisplayCheck = check
-        mainHandler.postDelayed(check, ROBLOX_DISPLAY_CHECK_INTERVAL_MS)
     }
 
     private fun openAccessibilitySettings() {
@@ -502,6 +557,23 @@ class MainActivity : Activity() {
                 R.string.accessibility_settings_unavailable,
                 Toast.LENGTH_SHORT
             ).show()
+        }
+    }
+
+    /** Exibe um dialog de erro para o usuário (em vez de travar o app). */
+    private fun showErrorDialog(title: String, message: String) {
+        try {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("OK") { _, _ ->
+                    // Apenas fecha o dialog
+                }
+                .setCancelable(false)
+                .show()
+        } catch (e: Throwable) {
+            Log.e(TAG, "Erro ao exibir dialog de erro: ${e.message}", e)
+            Toast.makeText(this, "$title: $message", Toast.LENGTH_LONG).show()
         }
     }
 
