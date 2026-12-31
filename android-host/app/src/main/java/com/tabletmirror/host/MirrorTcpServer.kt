@@ -252,10 +252,11 @@ class MirrorTcpServer(
                 }
 
                 try {
-                    clientSocket.tcpNoDelay = true // baixa latencia para toques/comandos
+                    clientSocket.tcpNoDelay = true // baixa latência para toques/comandos (sem algoritmo de Nagle)
                     clientSocket.keepAlive = true
                     clientSocket.receiveBufferSize = 8 * 1024
-                    clientSocket.sendBufferSize = 64 * 1024 // buffer pequeno = menos atraso acumulado
+                    clientSocket.sendBufferSize = 32768 // buffer pequeno = menos atraso acumulado
+                    clientSocket.trafficClass = 0x10 // IPTOS_LOWDELAY: prioriza baixa latência no Wi-Fi
                 } catch (e: Exception) {
                     Log.w(TAG, "Falha ao configurar socket do cliente", e)
                 }
@@ -319,17 +320,18 @@ class MirrorTcpServer(
             RemoteTouchService.instance?.releaseAllTouches()
         }
 
-        /** Envia frames JPEG novos a até 60 FPS, com prefixo de tamanho de 4 bytes. */
-        /** Envia apenas o frame JPEG mais recente (zero buffer). Se a rede estiver lenta,
-         *  frames antigos são descartados e a qualidade é reduzida de forma adaptativa. */
+        /** Envia frames JPEG novos a até 45 FPS, com prefixo de tamanho de 4 bytes.
+         *  Envia apenas o frame JPEG mais recente (zero-buffer drop). Se o Wi-Fi estiver
+         *  lento, o frame antigo é sobrescrito pelo mais recente imediatamente.
+         */
         private fun videoLoop() {
             try {
-                val out = DataOutputStream(socket.getOutputStream().buffered())
+                val out = DataOutputStream(socket.getOutputStream())
                 var lastSent: ByteArray? = null
                 var nextFrameNanos = 0L
 
                 while (running.get() && !closed.get()) {
-                    val frame = TabletModeService.latestFrame()
+                    val frame = TabletModeService.latestFrameBytes()
                     if (frame == null || frame === lastSent) {
                         // Nenhum frame novo: aguarda o próximo sem ocupar a CPU.
                         Thread.sleep(IDLE_POLL_MS)
@@ -342,7 +344,7 @@ class MirrorTcpServer(
                     if (waitMs > 0) Thread.sleep(waitMs)
 
                     // Após a espera, envia SEMPRE o frame mais recente disponível (descarta atrasados).
-                    val toSend = TabletModeService.latestFrame() ?: continue
+                    val toSend = TabletModeService.latestFrameBytes() ?: continue
                     if (toSend === lastSent) continue
 
                     val sendStart = System.nanoTime()

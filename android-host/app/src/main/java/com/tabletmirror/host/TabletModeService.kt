@@ -25,6 +25,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
@@ -76,10 +77,8 @@ class TabletModeService : Service() {
         const val TARGET_FPS = 45
         const val FRAME_INTERVAL_NANOS = 1_000_000_000L / TARGET_FPS
 
-        // Configurações de bitrate fixo 4 Mbps para USB tethering (otimizado para iPad 1 / 256 MB).
-        const val BITRATE_MIN_BPS = 4_000_000
-        const val BITRATE_MAX_BPS = 4_000_000
-        const val BITRATE_DEFAULT_BPS = 4_000_000
+        // Configurações de bitrate CBR fixo 2.5 Mbps para Wi-Fi (otimizado para iPad 1 / 256 MB).
+        const val BITRATE_DEFAULT_BPS = 2_500_000
 
         // Configurações do MediaCodec H.264 Baseline @ Level 3.1 (compatível iOS 7 / iPad 1).
         const val MIME_TYPE_VIDEO = "video/avc"
@@ -102,6 +101,9 @@ class TabletModeService : Service() {
 
         @Volatile
         var videoBitrateBps: Int = BITRATE_DEFAULT_BPS
+
+        // WifiLock para modo turbo Wi-Fi (evita economia de energia na antena).
+        private var wifiLock: WifiManager.WifiLock? = null
 
         /** Ajusta qualidade JPEG/bitrate de forma adaptativa (chamado pelo servidor TCP conforme latência de envio). */
         fun reportSendLatencyMs(latencyMs: Long) {
@@ -160,10 +162,15 @@ class TabletModeService : Service() {
         @Volatile
         var frameListener: ((ByteArray) -> Unit)? = null
 
-        private val latestJpeg = AtomicReference<ByteArray?>(null)
+        private val latestFrame = AtomicReference<ByteArray?>(null)
 
         /** Último frame capturado em JPEG, ou null se nenhum frame foi capturado ainda. */
-        fun latestFrame(): ByteArray? = latestJpeg.get()
+        fun latestFrameBytes(): ByteArray? = latestFrame.get()
+
+        /** Armazena um novo frame (substitui qualquer frame anterior ainda não enviado). */
+        fun setLatestFrame(frame: ByteArray?) {
+            latestFrame.set(frame)
+        }
 
         /** Monta o Intent de início com o resultado do consentimento do MediaProjection. */
         fun startIntent(context: Context, resultCode: Int, resultData: Intent): Intent =
@@ -270,7 +277,7 @@ class TabletModeService : Service() {
             val out = ByteArrayOutputStream(64 * 1024)
             if (outputBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)) {
                 val jpeg = out.toByteArray()
-                latestJpeg.set(jpeg)
+                latestFrame.set(jpeg)
                 frameListener?.invoke(jpeg)
             }
         } catch (e: Exception) {
@@ -763,8 +770,9 @@ class TabletModeService : Service() {
         val codec = MediaCodec.createEncoderByType(MIME_TYPE_VIDEO)
         val format = MediaFormat.createVideoFormat(MIME_TYPE_VIDEO, width, height)
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+        format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.CodecCapabilities.BITRATE_MODE_CBR)
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2) // 1 keyframe a cada 2 segundos (evita micro-travamentos Wi-Fi)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         format.setInteger(MediaFormat.KEY_PROFILE, MEDIACODEC_PROFILE)
@@ -772,6 +780,8 @@ class TabletModeService : Service() {
         // Parâmetros para baixa latência.
         format.setInteger("max-bframes", 0)
         format.setInteger("enable-vui", 1)
+        format.setInteger("latency", 0)
+        format.setInteger("priority", 0)
 
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val inputSurface = codec.createInputSurface()
@@ -806,6 +816,20 @@ class TabletModeService : Service() {
         wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
             setReferenceCounted(false)
             acquire()
+        }
+
+        // Ativa Wi-Fi de baixa latência (WifiLock) para evitar economia de energia na antena Wi-Fi.
+        try {
+            val wifiManager = getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wifiLock = wifiManager.createWifiLock(
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                "LunaMirrorVoiceLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Não foi possível ativar WifiLock: ${e.message}")
         }
     }
 
@@ -869,7 +893,12 @@ class TabletModeService : Service() {
         }
         wakeLock = null
 
-        latestJpeg.set(null)
+        wifiLock?.let { lock ->
+            if (lock.isHeld) lock.release()
+        }
+        wifiLock = null
+
+        latestFrame.set(null)
         jpegQuality = JPEG_QUALITY_DEFAULT
         videoBitrateBps = BITRATE_DEFAULT_BPS
 
@@ -921,7 +950,7 @@ class TabletModeService : Service() {
         captureThread = null
         captureHandler = null
 
-        latestJpeg.set(null)
+        latestFrame.set(null)
         Log.i(TAG, "Recursos de captura liberados (limpeza parcial)")
     }
 
