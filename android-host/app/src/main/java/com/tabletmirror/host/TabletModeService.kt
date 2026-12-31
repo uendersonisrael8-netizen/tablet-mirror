@@ -105,29 +105,19 @@ class TabletModeService : Service() {
         // WifiLock para modo turbo Wi-Fi (evita economia de energia na antena).
         private var wifiLock: WifiManager.WifiLock? = null
 
-        /** Ajusta qualidade JPEG/bitrate de forma adaptativa (chamado pelo servidor TCP conforme latência de envio). */
+        /** Ajusta qualidade JPEG de forma adaptativa (chamado pelo servidor TCP conforme latência de envio).
+         *  O bitrate é fixo em CBR (2.5 Mbps) para evitar picos no Wi-Fi. */
         fun reportSendLatencyMs(latencyMs: Long) {
             val currentJpeg = jpegQuality
-            val currentBitrate = videoBitrateBps
             val nextJpeg = when {
                 latencyMs > 180L -> (currentJpeg - 10).coerceAtLeast(JPEG_QUALITY_MIN)
                 latencyMs > 100L -> (currentJpeg - 5).coerceAtLeast(JPEG_QUALITY_MIN)
                 latencyMs < 35L -> (currentJpeg + 5).coerceAtMost(JPEG_QUALITY_MAX)
                 else -> currentJpeg
             }
-            val nextBitrate = when {
-                latencyMs > 180L -> (currentBitrate - 1_000_000).coerceAtLeast(BITRATE_MIN_BPS)
-                latencyMs > 100L -> (currentBitrate - 500_000).coerceAtLeast(BITRATE_MIN_BPS)
-                latencyMs < 35L -> (currentBitrate + 500_000).coerceAtMost(BITRATE_MAX_BPS)
-                else -> currentBitrate
-            }
             if (nextJpeg != currentJpeg) {
                 jpegQuality = nextJpeg
                 Log.i(TAG, "Qualidade JPEG adaptativa: $currentJpeg -> $nextJpeg (send ms: $latencyMs)")
-            }
-            if (nextBitrate != currentBitrate) {
-                videoBitrateBps = nextBitrate
-                Log.i(TAG, "Bitrate adaptativo: ${currentBitrate / 1_000_000} -> ${nextBitrate / 1_000_000} Mbps (send ms: $latencyMs)")
             }
         }
 
