@@ -25,9 +25,12 @@ static const uint16_t kServerPort = 8080;
 
     VideoView *_videoView;
     UIButton *_disconnectButton;
+    UIButton *_zoomButton;
+    UIButton *_rotateButton;
 
     MirrorClient *_client;
     BOOL _connecting;
+    BOOL _isLandscape;
 }
 
 #pragma mark - Ciclo de vida
@@ -57,18 +60,71 @@ static const uint16_t kServerPort = 8080;
     }
 }
 
+- (void)setupInitialOrientation {
+    UIInterfaceOrientation orient = [[UIApplication sharedApplication] statusBarOrientation];
+    if (UIInterfaceOrientationIsLandscape(orient)) {
+        _isLandscape = YES;
+    } else {
+        _isLandscape = NO;
+    }
+    [self applyOrientationLayout];
+}
+
+- (void)zoomTapped {
+    _videoView.fillScreen = !_videoView.fillScreen;
+    [_zoomButton setTitle:(_videoView.fillScreen ? @"Esticar" : @"Aspecto") forState:UIControlStateNormal];
+}
+
+- (void)rotateTapped {
+    _isLandscape = !_isLandscape;
+    [self applyOrientationLayout];
+}
+
+- (void)applyOrientationLayout {
+    CGRect bounds = self.view.bounds;
+    CGFloat width = bounds.size.width;
+    CGFloat height = bounds.size.height;
+
+    if (_isLandscape) {
+        CGFloat viewWidth = fmaxf(width, height);
+        CGFloat viewHeight = fminf(width, height);
+        _videoView.transform = CGAffineTransformMakeRotation(-M_PI_2);
+        _videoView.frame = CGRectMake(0, 0, viewHeight, viewWidth);
+        _videoView.center = CGPointMake(width / 2.0f, height / 2.0f);
+    } else {
+        _videoView.transform = CGAffineTransformIdentity;
+        _videoView.frame = bounds;
+    }
+
+    _connectionPanel.frame = bounds;
+
+    // Ajusta posição dos botões
+    CGFloat btnWidth = 90.0f;
+    CGFloat btnHeight = 34.0f;
+    CGFloat margin = 12.0f;
+    CGFloat spacing = 8.0f;
+
+    // Desconectar na direita
+    _disconnectButton.frame = CGRectMake(width - margin - btnWidth, margin, btnWidth, btnHeight);
+    // Zoom ao lado
+    _zoomButton.frame = CGRectMake(width - margin - btnWidth - spacing - btnWidth, margin, btnWidth, btnHeight);
+    // Girar ao lado
+    _rotateButton.frame = CGRectMake(width - margin - btnWidth - spacing - btnWidth - spacing - btnWidth, margin, btnWidth, btnHeight);
+
+    [self.view bringSubviewToFront:_zoomButton];
+    [self.view bringSubviewToFront:_rotateButton];
+    [self.view bringSubviewToFront:_disconnectButton];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    [self applyOrientationLayout];
 
     CGRect bounds = self.view.bounds;
     CGFloat width = bounds.size.width;
     CGFloat height = bounds.size.height;
 
-    _connectionPanel.frame = bounds;
-    _videoView.frame = bounds;
-    _disconnectButton.frame = CGRectMake(width - 128.0f, 12.0f, 116.0f, 34.0f);
-
-    CGFloat fieldWidth = 380.0f;
+    CGFloat fieldWidth = fminf(380.0f, width - 40.0f);
     CGFloat centerX = width / 2.0f;
     CGFloat fieldY = height * 0.38f;
 
@@ -177,7 +233,35 @@ static const uint16_t kServerPort = 8080;
     [_disconnectButton addTarget:self
                           action:@selector(disconnectTapped)
                 forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_disconnectButton];
+    _zoomButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _zoomButton.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.55f];
+    [_zoomButton setTitle:@"Aspecto" forState:UIControlStateNormal];
+    [_zoomButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _zoomButton.titleLabel.font = [UIFont systemFontOfSize:14.0f];
+    _zoomButton.layer.cornerRadius = 6.0f;
+    _zoomButton.clipsToBounds = YES;
+    _zoomButton.alpha = 0.45f;
+    _zoomButton.hidden = YES;
+    [_zoomButton addTarget:self
+                    action:@selector(zoomTapped)
+          forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_zoomButton];
+
+    _rotateButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _rotateButton.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.55f];
+    [_rotateButton setTitle:@"Girar" forState:UIControlStateNormal];
+    [_rotateButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _rotateButton.titleLabel.font = [UIFont systemFontOfSize:14.0f];
+    _rotateButton.layer.cornerRadius = 6.0f;
+    _rotateButton.clipsToBounds = YES;
+    _rotateButton.alpha = 0.45f;
+    _rotateButton.hidden = YES;
+    [_rotateButton addTarget:self
+                      action:@selector(rotateTapped)
+            forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_rotateButton];
+
+    [self setupInitialOrientation];
 }
 
 #pragma mark - Conexão / desconexão
@@ -235,6 +319,10 @@ static const uint16_t kServerPort = 8080;
     _connectionPanel.hidden = YES;
     _videoView.hidden = NO;
     _disconnectButton.hidden = NO;
+    _zoomButton.hidden = NO;
+    _rotateButton.hidden = NO;
+    [self.view bringSubviewToFront:_zoomButton];
+    [self.view bringSubviewToFront:_rotateButton];
     [self.view bringSubviewToFront:_disconnectButton];
 }
 
@@ -256,6 +344,8 @@ static const uint16_t kServerPort = 8080;
     [_videoView clearImage];
     _videoView.hidden = YES;
     _disconnectButton.hidden = YES;
+    _zoomButton.hidden = YES;
+    _rotateButton.hidden = YES;
     _connectionPanel.hidden = NO;
     _statusLabel.text = (message != nil) ? message : @"";
 }

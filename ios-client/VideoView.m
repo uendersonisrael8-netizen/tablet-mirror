@@ -41,8 +41,14 @@ static const NSUInteger kMaxTouchSlots = 5;
         self.layer.contentsGravity = kCAGravityResizeAspect;
         self.layer.backgroundColor = [UIColor blackColor].CGColor;
         self.layer.contentsScale = [UIScreen mainScreen].scale;
+        _fillScreen = NO;
     }
     return self;
+}
+
+- (void)setFillScreen:(BOOL)fillScreen {
+    _fillScreen = fillScreen;
+    self.layer.contentsGravity = fillScreen ? kCAGravityResize : kCAGravityResizeAspect;
 }
 
 - (void)displayImage:(UIImage *)image {
@@ -119,12 +125,21 @@ static const NSUInteger kMaxTouchSlots = 5;
     }
 
     // O frame é desenhado com kCAGravityResizeAspect (letterbox se a proporção
-    // da tela diferir de 4:3). Mapeia apenas o retângulo ocupado pelo vídeo.
-    CGFloat scale = fminf(size.width / kVirtualWidth, size.height / kVirtualHeight);
-    CGFloat drawnWidth = kVirtualWidth * scale;
-    CGFloat drawnHeight = kVirtualHeight * scale;
-    CGFloat originX = (size.width - drawnWidth) / 2.0f;
-    CGFloat originY = (size.height - drawnHeight) / 2.0f;
+    // da tela diferir de 4:3) ou kCAGravityResize (stretch).
+    CGFloat drawnWidth, drawnHeight, originX, originY;
+
+    if (self.fillScreen) {
+        drawnWidth = size.width;
+        drawnHeight = size.height;
+        originX = 0.0f;
+        originY = 0.0f;
+    } else {
+        CGFloat scale = fminf(size.width / kVirtualWidth, size.height / kVirtualHeight);
+        drawnWidth = kVirtualWidth * scale;
+        drawnHeight = kVirtualHeight * scale;
+        originX = (size.width - drawnWidth) / 2.0f;
+        originY = (size.height - drawnHeight) / 2.0f;
+    }
 
     CGFloat x = ((location.x - originX) / drawnWidth) * kVirtualWidth;
     CGFloat y = ((location.y - originY) / drawnHeight) * kVirtualHeight;

@@ -22,6 +22,9 @@
 
 @property (nonatomic, weak) id<VideoViewDelegate> delegate;
 
+/// Define se o vídeo deve preencher 100% da tela (Stretch) ou manter a proporção (Aspect).
+@property (nonatomic, assign) BOOL fillScreen;
+
 /// Renderiza um frame JPEG decodificado. Deve ser chamado na main thread.
 - (void)displayImage:(UIImage *)image;
 
