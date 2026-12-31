@@ -81,8 +81,8 @@ class TabletModeService : Service() {
 
         // Configurações do MediaCodec H.264 Baseline @ Level 3.1 (compatível iOS 7 / iPad 1).
         const val MIME_TYPE_VIDEO = "video/avc"
-        const val MEDIACODEC_PROFILE = android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
-        const val MEDIACODEC_LEVEL = android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel31
+        const val MEDIACODEC_PROFILE = MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+        const val MEDIACODEC_LEVEL = MediaCodecInfo.CodecProfileLevel.AVCLevel31
 
         // Qualidade JPEG adaptativa (fallback para JPEG via Bitmap.compress).
         const val JPEG_QUALITY_DEFAULT = 55
@@ -212,6 +212,7 @@ class TabletModeService : Service() {
                 onReady(displayId)
             }
         }
+    }
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null

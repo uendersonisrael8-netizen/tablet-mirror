@@ -51,7 +51,7 @@ class MirrorTcpServer(
         private const val IDLE_POLL_MS = 2L
 
         /** Sub-redes comuns de USB Tethering para auto-descoberta no cliente iOS. */
-        private const val USB_TETHERING_SUBNETS = listOf(
+        private val USB_TETHERING_SUBNETS = arrayOf(
             "192.168.42.",   // Android USB tethering padrão
             "192.168.43.",   // Android USB tethering alternativo
             "172.20.10.",    // iOS/macOS USB tethering
