@@ -262,10 +262,12 @@ class MainActivity : Activity() {
 
     private fun updateUi() {
         val running = TabletModeService.isRunning
+        val stopReason = TabletModeService.lastStopReason
         statusText.text = when {
             running -> getString(R.string.status_running)
             startRequestInFlight -> getString(R.string.status_waiting_permission)
             permissionDenied -> getString(R.string.status_permission_denied)
+            stopReason != null -> getString(R.string.status_stopped_reason, stopReason)
             else -> getString(R.string.status_stopped)
         }
 
@@ -285,6 +287,7 @@ class MainActivity : Activity() {
                 getString(R.string.server_status_active, activePort)
             serverError != null -> getString(R.string.server_status_failed, serverError)
             running -> getString(R.string.server_status_starting)
+            stopReason != null -> getString(R.string.server_status_stopped_reason, stopReason)
             else -> getString(R.string.server_status_stopped)
         }
 

@@ -1,4 +1,4 @@
-﻿package com.tabletmirror.host
+package com.tabletmirror.host
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -130,6 +130,11 @@ class TabletModeService : Service() {
         var isRunning: Boolean = false
             internal set
 
+        /** Motivo do ultimo encerramento anormal (null = parada limpa/manual). */
+        @Volatile
+        var lastStopReason: String? = null
+            internal set
+
         /** ID do display lógico do VirtualDisplay ativo (0 quando inativo). */
         @Volatile
         var virtualDisplayId: Int = 0
@@ -246,7 +251,9 @@ class TabletModeService : Service() {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            Log.i(TAG, "MediaProjection encerrado pelo sistema")
+            val reason = "MediaProjection encerrado pelo sistema"
+            Log.i(TAG, reason)
+            lastStopReason = reason
             stopSelf()
         }
     }
@@ -297,6 +304,7 @@ class TabletModeService : Service() {
             } else {
                 when (intent.action) {
                     ACTION_STOP -> {
+                        lastStopReason = null // parada manual
                         stopSelf()
                         START_NOT_STICKY
                     }
@@ -312,10 +320,13 @@ class TabletModeService : Service() {
                             IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
 
                         if (resultCode != Activity.RESULT_OK || resultData == null) {
-                            Log.w(TAG, "Início solicitado sem consentimento válido do MediaProjection")
+                            val reason = "Permiss?o de captura de tela negada ou cancelada"
+                            Log.w(TAG, reason)
+                            lastStopReason = reason
                             stopSelf()
                             START_NOT_STICKY
                         } else {
+                            lastStopReason = null
                             // Android 14+: só entra em foreground com tipo mediaProjection depois de
                             // receber resultCode/data válidos, e ANTES de getMediaProjection().
                             startForegroundWithNotification()
@@ -363,8 +374,8 @@ class TabletModeService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Ao sair do app (tarefa removida), restaura o comportamento normal do celular.
-        stopSelf()
+        // Mant?m o servi?o ativo aguardando reconex?o do iPad.
+        // A parada s? acontece pelo bot?o "Parar modo tablet".
         super.onTaskRemoved(rootIntent)
     }
 
@@ -385,8 +396,12 @@ class TabletModeService : Service() {
                 getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = projectionManager.getMediaProjection(resultCode, resultData)
             if (projection == null) {
-                Log.e(TAG, "MediaProjection retornou null")
-                stopSelf()
+                val reason = "MediaProjection retornou null (token inv?lido/expirado)"
+                Log.e(TAG, reason)
+                lastStopReason = reason
+                saveCrashToPreferences(IllegalStateException(reason))
+                cleanupPartial()
+                broadcastState()
                 return
             }
             mediaProjection = projection
@@ -530,8 +545,10 @@ class TabletModeService : Service() {
                 virtualDisplay = display2
                 virtualDisplayId = display2.display?.displayId ?: 0
             } else {
-                // Sem encoder: não há vídeo. Não continua.
-                throw IllegalStateException("MediaCodec não pôde ser inicializado em nenhuma configuração")
+                // Fallback: sem MediaCodec, mantém o VirtualDisplay com ImageReader (JPEG).
+                // Isso evita parar o modo tablet quando o codec H.264 não está disponível.
+                Log.w(TAG, "MediaCodec indisponível; usando captura JPEG via ImageReader")
+                // NOTA: lastStopReason continua null indicando que o serviço está ativo com fallback JPEG
             }
 
             // O servidor TCP (vídeo H.264/JPEG + comandos de toque) sobe junto com o VirtualDisplay.
@@ -547,11 +564,10 @@ class TabletModeService : Service() {
                     "flags=PUBLIC|OWN_CONTENT_ONLY)."
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Falha ao iniciar o VirtualDisplay", e)
-            // Salva erro para exibição na MainActivity
+            val reason = "Falha ao iniciar modo tablet: ${e.message ?: e.javaClass.simpleName}"
+            Log.e(TAG, reason, e)
+            lastStopReason = reason
             saveCrashToPreferences(e)
-            // Não chama stopSelf() aqui para não travar o serviço;
-            // apenas limpa recursos parciais e deixa o estado ser reportado via broadcast.
             cleanupPartial()
             broadcastState()
         }
@@ -561,7 +577,7 @@ class TabletModeService : Service() {
      * Recria o VirtualDisplay com AUTO_MIRROR para o fallback em que o Roblox
      * acaba abrindo na tela principal (ex.: Android stock bloqueando o launch em
      * display virtual). O frame passa a ser recortado/redimensionado no
-     * imageListener e os toques são mapeados para o display padrão.
+     * imageListener e os toques s?o mapeados para o display padr?o.
      */
     private fun switchToMirrorDisplay() {
         val projection = mediaProjection ?: return
@@ -759,19 +775,15 @@ class TabletModeService : Service() {
     private fun initMediaCodec(width: Int, height: Int, fps: Int, bitrateBps: Int): Pair<MediaCodec, Surface> {
         val codec = MediaCodec.createEncoderByType(MIME_TYPE_VIDEO)
         val format = MediaFormat.createVideoFormat(MIME_TYPE_VIDEO, width, height)
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-        format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.CodecCapabilities.BITRATE_MODE_CBR)
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2) // 1 keyframe a cada 2 segundos (evita micro-travamentos Wi-Fi)
+        // Par?metros universais (compatibilidade m?xima MediaTek/Snapdragon/Android 17):
+        // sem BITRATE_MODE_CBR, sem max-bframes, sem KEY_LATENCY/priority (podem abortar o codec).
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        format.setInteger(MediaFormat.KEY_PROFILE, MEDIACODEC_PROFILE)
-        format.setInteger(MediaFormat.KEY_LEVEL, MEDIACODEC_LEVEL)
-        // Parâmetros para baixa latência.
-        format.setInteger("max-bframes", 0)
-        format.setInteger("enable-vui", 1)
-        format.setInteger("latency", 0)
-        format.setInteger("priority", 0)
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps) // 2_500_000 bps
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps) // 45 com fallback para 30
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 1 keyframe a cada segundo (reduz travamentos)
+        format.setInteger(MediaFormat.KEY_PROFILE, MEDIACODEC_PROFILE) // H.264 Baseline
+        format.setInteger(MediaFormat.KEY_LEVEL, MEDIACODEC_LEVEL)     // Level 3.1
 
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val inputSurface = codec.createInputSurface()
